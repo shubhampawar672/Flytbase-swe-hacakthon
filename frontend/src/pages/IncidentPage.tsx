@@ -9,14 +9,7 @@ import type {
 } from '@cockpit/protocol';
 import { INCIDENT_CONFIG } from '@cockpit/protocol';
 import { ApiError } from '../api/client';
-import {
-  createMarker,
-  createMessage,
-  getIncident,
-  joinIncident,
-  leaveIncident,
-  setIncidentLocation,
-} from '../api/incidents';
+import { createMarker, createMessage, endIncident, getIncident, getIncidentHistory, joinIncident, leaveIncident, setIncidentLocation } from '../api/incidents';
 import { ChatPanel } from '../components/ChatPanel';
 import { DroneMapPanel } from '../components/DroneMapPanel';
 import { DronePanel } from '../components/DronePanel';
@@ -201,7 +194,9 @@ export function IncidentPage() {
       lastSeqRef.current = result.state.lastSeq;
       setSelf(result.participant);
     } catch (caught) {
-      setError(messageFor(caught));
+      if (cancelled) return;
+      if (caught instanceof ApiError && caught.status === 404) setPhase('not-found');
+      else setError(messageFor(caught));
     } finally {
       setJoining(false);
     }
@@ -394,7 +389,7 @@ export function IncidentPage() {
     return (
       <main className="incident-shell" data-view="loading" data-testid={TESTIDS.incidentView}>
         <div className="incident-card" data-testid={TESTIDS.incidentLoading}>
-          Loading incident…
+          Loading incident?
         </div>
       </main>
     );
@@ -481,12 +476,167 @@ export function IncidentPage() {
             data-testid={TESTIDS.joinButton}
             disabled={joining}
           >
-            {joining ? 'Joining incident…' : 'Join incident'}
+            {joining ? 'Joining incident?' : 'Join incident'}
           </button>
         </form>
       </main>
     );
   }
+
+  // History display for ended incidents
+  if (state.incident.status === 'ended' && !state.participants.some((p) => p.id === self?.id)) {
+    return (
+      <main
+        className="incident-shell"
+        data-view="ended-history"
+        data-testid={TESTIDS.incidentView}
+        data-incident-id={state.incident.id}
+        data-incident-status={state.incident.status}
+      >
+        <header className="incident-hero">
+          <p className="incident-eyebrow">Ended incident</p>
+          <h1 data-testid={TESTIDS.incidentTitle}>{state.incident.name}</h1>
+          <p className="muted">This incident has ended. Read-only record.</p>
+        </header>
+
+        <section className="incident-card" aria-labelledby="history-participants-heading">
+          <div className="incident-card-head">
+            <h2 id="history-participants-heading">Participants</h2>
+          </div>
+          <div className="incident-card-body">
+            <span className="muted">{state.participants.length} participants</span>
+            <ul>
+              {state.participants.map((participant) => (
+                <li key={participant.id}>
+                  {participant.name} ({participant.role}){' '}
+                  <span className="muted">
+                    joined {formatElapsed(serverNow - participant.joinedAt)} ago
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+
+        <section className="incident-card" aria-labelledby="history-timing-heading">
+          <div className="incident-card-head">
+            <h2 id="history-timing-heading">Timeline</h2>
+          </div>
+          <div className="incident-card-body">
+            <p>
+              Started:{' '}
+              <strong data-testid="history-started-at">
+                {new Date(state.incident.createdAt).toLocaleString()}
+              </strong>
+            </p>
+            {state.incident.endedAt && (
+              <p>
+                Ended:{' '}
+                <strong data-testid="history-ended-at">
+                  {new Date(state.incident.endedAt).toLocaleString()}
+                </strong>
+              </p>
+            )}
+            <p>
+              <strong data-testid="history-item-count">
+                {state.itemCount ?? 0} items shared
+              </strong>
+            </p>
+          </div>
+        </section>
+
+        <footer className="incident-actions">
+          <button
+            className="btn btn-ghost"
+            type="button"
+            data-testid={TESTIDS.leaveIncidentButton}
+            onClick={leave}
+            disabled={true}
+          >
+            Leave incident
+          </button>
+        </footer>
+      </main>
+    );
+  }
+
+  // History for owner only when ended
+  if (state.incident.status === 'ended' && self?.role === 'owner') {
+    return (
+      <main
+        className="incident-shell"
+        data-view="ended-owner"
+        data-testid={TESTIDS.incidentView}
+        data-incident-id={state.incident.id}
+        data-incident-status={state.incident.status}
+      >
+        <header className="incident-hero">
+          <p className="incident-eyebrow">Ended incident</p>
+          <h1 data-testid={TESTIDS.incidentTitle}>{state.incident.name}</h1>
+          <p className="muted">Incident ended. Owner controls.</p>
+        </header>
+
+        <section className="incident-card" aria-labelledby="owner-participants-heading">
+          <div className="incident-card-head">
+            <h2 id="owner-participants-heading">Participants</h2>
+          </div>
+          <div className="incident-card-body">
+            <span className="muted">{state.participants.length} participants</span>
+            <ul>
+              {state.participants.map((participant) => (
+                <li key={participant.id}>
+                  {participant.name} ({participant.role}){' '}
+                  <span className="muted">
+                    joined {formatElapsed(serverNow - participant.joinedAt)} ago
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+
+        <section className="incident-card" aria-labelledby="owner-timing-heading">
+          <div className="incident-card-head">
+            <h2 id="owner-timing-heading">Timeline</h2>
+          </div>
+          <div className="incident-card-body">
+            <p>
+              Started:{' '}
+              <strong data-testid="history-started-at">
+                {new Date(state.incident.createdAt).toLocaleString()}
+              </strong>
+            </p>
+            {state.incident.endedAt && (
+              <p>
+                Ended:{' '}
+                <strong data-testid="history-ended-at">
+                  {new Date(state.incident.endedAt).toLocaleString()}
+                </strong>
+              </p>
+            )}
+            <p>
+              <strong data-testid="history-item-count">
+                {state.itemCount ?? 0} items shared
+              </strong>
+            </p>
+          </div>
+        </section>
+
+        <footer className="incident-actions">
+          <button
+            className="btn btn-ghost"
+            type="button"
+            data-testid={TESTIDS.leaveIncidentButton}
+            onClick={leave}
+          >
+            Leave incident
+          </button>
+        </footer>
+      </main>
+    );
+  }
+
+  const ownerOnly = self.role !== 'owner';
 
   return (
     <main
@@ -533,7 +683,7 @@ export function IncidentPage() {
       <section className="incident-card" aria-labelledby="location-heading">
         <div className="incident-card-head">
           <h2 id="location-heading">Incident map</h2>
-          {pinSaving ? <span className="muted">Saving…</span> : null}
+          {pinSaving ? <span className="muted">Saving?</span> : null}
         </div>
         <IncidentMap
           location={state.location}
@@ -584,6 +734,31 @@ export function IncidentPage() {
         <ParticipantList participants={state.participants} selfId={self.id} />
       </section>
 
+      {state.incident.status === 'ended' && (
+        <section className="incident-card" aria-labelledby="owner-invite-heading">
+          <div className="incident-card-head">
+            <h2 id="owner-invite-heading">Incident summary</h2>
+          </div>
+          <div className="incident-card-body" data-testid={TESTIDS.incidentWhatHappened}>
+            <p>
+              <strong data-testid="history-item-count">
+                {state.itemCount ?? 0} items shared
+              </strong>
+            </p>
+            <p>
+              <strong data-testid="history-started-at">
+                Started {formatElapsed(serverNow - state.incident.createdAt)} ago
+              </strong>
+            </p>
+            {state.incident.endedAt && (
+              <p>
+                Ended {formatElapsed(serverNow - state.incident.endedAt)} ago
+              </p>
+            )}
+          </div>
+        </section>
+      )}
+
       {self.role === 'owner' ? (
         <section className="incident-card" aria-labelledby="invite-heading">
           <div className="incident-card-head">
@@ -617,7 +792,7 @@ export function IncidentPage() {
         </section>
       ) : null}
 
-      {error ? (
+      <error ? (
         <p className="incident-error" role="alert">
           {error}
         </p>
@@ -631,7 +806,7 @@ export function IncidentPage() {
           onClick={leave}
           disabled={leaving}
         >
-          {leaving ? 'Leaving…' : 'Leave incident'}
+          {leaving ? 'Leaving?' : 'Leave incident'}
         </button>
       </footer>
     </main>

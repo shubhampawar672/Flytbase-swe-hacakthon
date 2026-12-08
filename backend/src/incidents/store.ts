@@ -1,11 +1,15 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
+  FRESHNESS,
   INCIDENT_CONFIG,
   MARKER_TYPES,
+  evaluateFreshness,
   type ChatMessage,
+  type IncidentDroneState,
   type IncidentEvent,
   type IncidentEventActor,
   type IncidentEventType,
+  type IncidentHistory,
   type IncidentInfo,
   type IncidentLocation,
   type IncidentMarker,
@@ -198,6 +202,48 @@ function messageVisibleTo(message: ChatMessage, participantId: string | null | u
   return message.fromParticipantId === participantId || message.toParticipantId === participantId;
 }
 
+function isLocation(value: unknown): value is IncidentLocation {
+  if (!value || typeof value !== 'object') return false;
+  const location = value as Record<string, unknown>;
+  return (
+    typeof location.lat === 'number' &&
+    Number.isFinite(location.lat) &&
+    typeof location.lng === 'number' &&
+    Number.isFinite(location.lng) &&
+    typeof location.updatedAt === 'number' &&
+    typeof location.updatedBy === 'string'
+  );
+}
+
+function isMarker(value: unknown): value is IncidentMarker {
+  if (!value || typeof value !== 'object') return false;
+  const marker = value as Record<string, unknown>;
+  return (
+    typeof marker.id === 'string' &&
+    typeof marker.incidentId === 'string' &&
+    (marker.kind === 'point' || marker.kind === 'area') &&
+    typeof marker.label === 'string' &&
+    (marker.status === 'current' || marker.status === 'superseded')
+  );
+}
+
+function isMessage(value: unknown): value is ChatMessage {
+  if (!value || typeof value !== 'object') return false;
+  const message = value as Record<string, unknown>;
+  return (
+    typeof message.id === 'string' &&
+    typeof message.incidentId === 'string' &&
+    typeof message.fromParticipantId === 'string' &&
+    typeof message.sentAt === 'number'
+  );
+}
+
+interface DroneRecord {
+  deviceId: string;
+  state: Record<string, unknown>;
+  lastUpdateAt: number | null;
+}
+
 function publicIncident(incident: StoredIncident): IncidentInfo {
   return {
     id: incident.id,
@@ -227,6 +273,8 @@ export class IncidentStore {
   private readonly events = new Map<string, IncidentEvent[]>();
   private readonly markers = new Map<string, Map<string, IncidentMarker>>();
   private readonly messages = new Map<string, ChatMessage[]>();
+
+  private readonly drones = new Map<string, Map<string, DroneRecord>>();
 
   private readonly now: () => number;
   private readonly newId: () => string;
@@ -271,6 +319,7 @@ export class IncidentStore {
     this.events.set(incident.id, []);
     this.markers.set(incident.id, new Map());
     this.messages.set(incident.id, []);
+    this.drones.set(incident.id, new Map());
 
     const events = [
       this.append(incident, 'incident_started', owner, { name, ownerParticipantId: owner.id }),
@@ -359,6 +408,18 @@ export class IncidentStore {
       reason: 'leave',
     });
     return { incidentId: incident.id, changed: true, event };
+  }
+
+  endIncident(token: string, sessionId: string): { incident: IncidentInfo; event: IncidentEvent } {
+    const incident = this.requireActiveIncident(token);
+    const participant = this.requireParticipant(incident.id, sessionId);
+    if (participant.role !== 'owner') throw new IncidentForbiddenError('only the owner can end the incident');
+    const endedAt = this.now();
+    incident.status = 'ended';
+    incident.endedAt = endedAt;
+    participant.lastSeenAt = endedAt;
+    const event = this.append(incident, 'incident_ended', participant, { endedAt });
+    return { incident: publicIncident(incident), event };
   }
 
   hasParticipant(token: string, sessionId: string): boolean {
@@ -554,6 +615,21 @@ export class IncidentStore {
     return messageVisibleTo(message, participantId);
   }
 
+  noteDroneTelemetry(deviceId: string, payload: unknown): void {
+    if (typeof deviceId !== 'string' || !deviceId) return;
+    const at = this.now();
+    for (const incident of this.incidents.values()) {
+      if (incident.status !== 'active') continue;
+      const byDevice = this.drones.get(incident.id) ?? new Map<string, DroneRecord>();
+      this.drones.set(incident.id, byDevice);
+      const record = byDevice.get(deviceId) ?? { deviceId, state: {}, lastUpdateAt: null };
+      const value = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : { value: payload };
+      record.state = { ...record.state, ...clone(value) };
+      record.lastUpdateAt = at;
+      byDevice.set(deviceId, record);
+    }
+  }
+
   stateForToken(token: string, participantId?: string | null): IncidentState | null {
     const incident = this.findByToken(token);
     return incident ? this.state(incident, participantId ?? null) : null;
@@ -562,6 +638,32 @@ export class IncidentStore {
   stateForIncident(incidentId: string, participantId?: string | null): IncidentState | null {
     const incident = this.incidents.get(incidentId);
     return incident ? this.state(incident, participantId ?? null) : null;
+  }
+
+  snapshotForToken(token: string, participantId?: string | null): IncidentState | null {
+    const incident = this.findByToken(token);
+    return incident ? this.snapshotFromLog(incident, participantId ?? null) : null;
+  }
+
+  snapshotForIncident(incidentId: string, participantId?: string | null): IncidentState | null {
+    const incident = this.incidents.get(incidentId);
+    return incident ? this.snapshotFromLog(incident, participantId ?? null) : null;
+  }
+
+  historyForToken(token: string, participantId?: string | null): IncidentHistory | null {
+    const incident = this.findByToken(token);
+    if (!incident) return null;
+    const snapshot = this.snapshotFromLog(incident, participantId ?? null);
+    const markers = [...(this.markers.get(incident.id)?.values() ?? [])];
+    const messages = (this.messages.get(incident.id) ?? []).filter((m) => messageVisibleTo(m, participantId ?? null));
+    return {
+      incident: publicIncident(incident),
+      participants: snapshot.participants,
+      startTime: incident.createdAt,
+      endTime: incident.endedAt ?? null,
+      itemCount: markers.length + messages.length,
+      snapshot,
+    };
   }
 
   eventsForToken(token: string): IncidentEvent[] | null {
@@ -574,24 +676,144 @@ export class IncidentStore {
   }
 
   private state(incident: StoredIncident, viewerParticipantId: string | null = null): IncidentState {
-    const participants = [...(this.participants.get(incident.id) ?? [])].sort((a, b) => {
+    return this.snapshotFromLog(incident, viewerParticipantId);
+  }
+
+  private snapshotFromLog(incident: StoredIncident, viewerParticipantId: string | null): IncidentState {
+    const events = this.events.get(incident.id) ?? [];
+    const participants = new Map<string, ParticipantView>();
+    let location: IncidentLocation | null = null;
+    const markerMap = new Map<string, IncidentMarker>();
+    const messages: ChatMessage[] = [];
+    let status: IncidentInfo['status'] = 'active';
+    let endedAt: number | undefined;
+    let lastSeq = 0;
+
+    for (const event of events) {
+      lastSeq = event.seq;
+      switch (event.type) {
+        case 'incident_started':
+          status = 'active';
+          break;
+        case 'incident_ended': {
+          status = 'ended';
+          const at = event.payload.endedAt;
+          endedAt = typeof at === 'number' ? at : event.timestamp;
+          break;
+        }
+        case 'incident_location_updated':
+          if (isLocation(event.payload.location)) location = clone(event.payload.location);
+          break;
+        case 'participant_joined': {
+          const id = typeof event.payload.participantId === 'string' ? event.payload.participantId : '';
+          if (!id) break;
+          const existing = participants.get(id);
+          const name = typeof event.payload.name === 'string' ? event.payload.name : existing?.name ?? 'Participant';
+          const role = event.payload.role === 'owner' ? 'owner' : (existing?.role ?? 'participant');
+          participants.set(id, {
+            id,
+            incidentId: incident.id,
+            name,
+            role,
+            status: 'joined',
+            joinedAt: existing?.joinedAt ?? event.timestamp,
+            lastSeenAt: event.timestamp,
+          });
+          break;
+        }
+        case 'participant_connected':
+        case 'participant_disconnected':
+        case 'participant_left': {
+          const id = typeof event.payload.participantId === 'string' ? event.payload.participantId : '';
+          const existing = participants.get(id);
+          if (!existing) break;
+          existing.status =
+            event.type === 'participant_connected'
+              ? 'connected'
+              : event.type === 'participant_disconnected'
+                ? 'disconnected'
+                : 'left';
+          existing.lastSeenAt = event.timestamp;
+          break;
+        }
+        case 'marker_upserted': {
+          const marker = event.payload.marker;
+          if (!isMarker(marker)) break;
+          const supersedes = Array.isArray(event.payload.supersedes)
+            ? event.payload.supersedes.filter((id): id is string => typeof id === 'string')
+            : [];
+          for (const sid of supersedes) {
+            const prev = markerMap.get(sid);
+            if (prev) markerMap.set(sid, { ...prev, status: 'superseded' });
+          }
+          markerMap.set(marker.id, clone(marker));
+          break;
+        }
+        case 'marker_deleted': {
+          const id = typeof event.payload.markerId === 'string' ? event.payload.markerId : '';
+          const prev = markerMap.get(id);
+          if (prev) markerMap.set(id, { ...prev, status: 'superseded' });
+          break;
+        }
+        case 'chat_message': {
+          const message = event.payload.message;
+          if (!isMessage(message)) break;
+          if (!messageVisibleTo(message, viewerParticipantId)) break;
+          const idx = messages.findIndex((m) => m.id === message.id);
+          if (idx >= 0) messages[idx] = clone(message);
+          else messages.push(clone(message));
+          break;
+        }
+        default:
+          break;
+      }
+    }
+
+    const participantList = [...participants.values()].sort((a, b) => {
       if (a.role !== b.role) return a.role === 'owner' ? -1 : 1;
       return a.joinedAt - b.joinedAt;
     });
-    const events = this.events.get(incident.id) ?? [];
-    const markers = [...(this.markers.get(incident.id)?.values() ?? [])].map((marker) => clone(marker));
-    const messages = (this.messages.get(incident.id) ?? [])
-      .filter((message) => messageVisibleTo(message, viewerParticipantId))
-      .map((message) => clone(message));
+    const markers = [...markerMap.values()].filter((m) => m.status === 'current').map((m) => clone(m));
+    const recentMessages = messages.slice(-20).map((m) => clone(m));
+    const recentEvents = events.filter((e) => this.canSeeEvent(e, viewerParticipantId)).slice(-20).map((e) => clone(e));
+    const drones = this.droneStatesForIncident(incident.id);
+    const incidentInfo: IncidentInfo = {
+      id: incident.id,
+      name: incident.name,
+      status,
+      createdAt: incident.createdAt,
+      ...(endedAt === undefined ? {} : { endedAt }),
+    };
+
     return {
-      incident: publicIncident(incident),
-      participants: participants.map(publicParticipant),
-      location: incident.location ? { ...incident.location } : null,
+      incident: incidentInfo,
+      participants: participantList,
+      location,
       markers,
-      messages,
-      lastSeq: events.length > 0 ? events[events.length - 1].seq : 0,
+      messages: recentMessages,
+      recentEvents,
+      drones,
+      lastSeq,
       serverTime: this.now(),
     };
+  }
+
+  private droneStatesForIncident(incidentId: string): IncidentDroneState[] {
+    const byDevice = this.drones.get(incidentId);
+    if (!byDevice) return [];
+    const now = this.now();
+    return [...byDevice.values()]
+      .sort((a, b) => a.deviceId.localeCompare(b.deviceId))
+      .map((record) => {
+        const ageMs = record.lastUpdateAt == null ? Number.POSITIVE_INFINITY : Math.max(0, now - record.lastUpdateAt);
+        return {
+          deviceId: record.deviceId,
+          state: clone(record.state),
+          lastUpdateAt: record.lastUpdateAt,
+          freshness: evaluateFreshness(FRESHNESS.telemetry, { lastUpdateAt: record.lastUpdateAt, now }),
+        } as IncidentDroneState & { ageMs?: number };
+      })
+      .map(({ deviceId, state, lastUpdateAt, freshness }) => ({ deviceId, state, lastUpdateAt, freshness }));
   }
 
   private requireParticipant(incidentId: string, sessionId: string): StoredParticipant {

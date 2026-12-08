@@ -354,15 +354,30 @@ export interface ChatMessage {
   deliveredAt: number | null;
 }
 
-export interface IncidentState {
+export interface IncidentDroneState {
+  deviceId: string;
+  state: Record<string, unknown>;
+  lastUpdateAt: number | null;
+  freshness: import('./freshness.js').FreshnessState;
+}
+
+export interface IncidentSnapshot {
   incident: IncidentInfo;
   participants: ParticipantView[];
   location: IncidentLocation | null;
+  /** Current, non-superseded markers/areas. */
   markers: IncidentMarker[];
+  /** Recent chat messages visible to the viewer. */
   messages: ChatMessage[];
+  /** Recent incident events visible to the viewer, oldest to newest. */
+  recentEvents: IncidentEvent[];
+  /** Latest known drone state with freshness. */
+  drones: IncidentDroneState[];
   lastSeq: number;
   serverTime: number;
 }
+
+export type IncidentState = IncidentSnapshot;
 
 export interface IncidentEventActor {
   sessionId: string | null;
@@ -406,6 +421,19 @@ export interface JoinIncidentResponse {
 
 export interface LeaveIncidentResponse {
   ok: true;
+}
+
+export interface EndIncidentResponse {
+  incident: IncidentInfo;
+}
+
+export interface IncidentHistory {
+  incident: IncidentInfo;
+  participants: ParticipantView[];
+  startTime: number;
+  endTime: number | null;
+  itemCount: number;
+  snapshot: IncidentSnapshot;
 }
 
 export interface SetIncidentLocationRequest {

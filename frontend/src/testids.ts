@@ -79,3 +79,7 @@ export const freshnessItemTestId = (deviceId: string, item: 'position' | 'teleme
 export const markerTestId = (id: string) => `marker-${id}`;
 export const areaTestId = (id: string) => `area-${id}`;
 export const messageTestId = (id: string) => `msg-${id}`;
+export const incidentSnapshot = 'incident-snapshot';
+export const incidentWhatHappened = 'incident-what-happened';
+export const participantPanel = 'participant-panel';
+export const dronePanel = 'drone-panel';

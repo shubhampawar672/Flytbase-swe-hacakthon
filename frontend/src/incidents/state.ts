@@ -130,6 +130,7 @@ export function applyIncidentEvent(state: IncidentState, event: IncidentEvent): 
   let location = state.location;
   let markers = state.markers;
   let messages = state.messages;
+  let recentEvents: IncidentEvent[] = state.recentEvents || [];
 
   switch (event.type) {
     case 'participant_joined': {
@@ -140,8 +141,7 @@ export function applyIncidentEvent(state: IncidentState, event: IncidentEvent): 
           existing
             ? participants.map((participant) =>
                 participant.id === incoming.id
-                  ? {
-                      ...participant,
+                  ? {                      ...participant,
                       name: incoming.name,
                       role: incoming.role,
                       status: 'joined' as const,
@@ -183,6 +183,9 @@ export function applyIncidentEvent(state: IncidentState, event: IncidentEvent): 
     case 'chat_message':
       if (isMessage(event.payload.message)) messages = upsertMessages(messages, event.payload.message);
       break;
+    case 'incident_event':
+      recentEvents = [...recentEvents, event].slice(-20);
+      break;
     default:
       break;
   }
@@ -193,6 +196,7 @@ export function applyIncidentEvent(state: IncidentState, event: IncidentEvent): 
     location,
     markers,
     messages,
+    recentEvents,
     lastSeq: event.seq,
     serverTime: Math.max(state.serverTime, event.timestamp),
   };

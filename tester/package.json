@@ -1,0 +1,12 @@
+{
+  "name": "incident-tester",
+  "private": true,
+  "scripts": {
+    "test": "playwright test",
+    "report": "node report.mjs",
+    "check": "playwright test; node report.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.49.0"
+  }
+}

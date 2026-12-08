@@ -60,3 +60,13 @@ export function createMessage(token: string, body: CreateMessageRequest): Promis
     body,
   });
 }
+
+export function endIncident(token: string): Promise<{ ok: true }> {
+  return apiFetch<{ ok: true }>(`/api/incidents/${encodeURIComponent(token)}/end`, {
+    method: 'POST',
+  });
+}
+
+export function getIncidentHistory(token: string): Promise<IncidentHistory> {
+  return apiFetch<IncidentHistory>(`/api/incidents/${encodeURIComponent(token)}/history`);
+}
