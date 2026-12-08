@@ -217,3 +217,111 @@ export interface ActiveFault {
   until: number | null;
   value?: number;
 }
+
+export type IncidentStatus = 'active' | 'ended';
+
+export type ParticipantRole = 'owner' | 'participant';
+
+export type ParticipantStatus = 'joined' | 'connected' | 'disconnected' | 'left';
+
+export type IncidentEventType =
+  | 'incident_started'
+  | 'incident_ended'
+  | 'participant_joined'
+  | 'participant_left'
+  | 'participant_connected'
+  | 'participant_disconnected'
+  | 'participant_location'
+  | 'marker_upserted'
+  | 'marker_deleted'
+  | 'chat_message'
+  | 'drone_snapshot'
+  | 'drone_telemetry'
+  | 'freshness_changed'
+  | 'sim_event';
+
+export const INCIDENT_CONFIG = {
+  namespace: '/incidents',
+  tokenBytes: 16,
+  incidentNameMaxLength: 80,
+  displayNameMaxLength: 60,
+  sessionStoragePrefix: 'flytbase.incident.session.',
+  displayNameStoragePrefix: 'flytbase.incident.name.',
+  socketReconnectDelayMs: 1000,
+  socketReconnectDelayMaxMs: 5000,
+  socketServerKickRetryMs: 1000,
+  socketRejectedRetryMs: 2000,
+} as const;
+
+export const INCIDENT_SOCKET_EVENTS = {
+  STATE: 'incident.state',
+  ERROR: 'incident.error',
+  LEAVE: 'incident.leave',
+} as const;
+
+export interface IncidentInfo {
+  id: string;
+  name: string;
+  status: IncidentStatus;
+  createdAt: number;
+  endedAt?: number;
+}
+
+export interface ParticipantView {
+  id: string;
+  incidentId: string;
+  name: string;
+  role: ParticipantRole;
+  status: ParticipantStatus;
+  joinedAt: number;
+  lastSeenAt: number;
+}
+
+export interface IncidentState {
+  incident: IncidentInfo;
+  participants: ParticipantView[];
+}
+
+export interface IncidentEventActor {
+  sessionId: string | null;
+  participantId: string | null;
+}
+
+export interface IncidentEvent {
+  id: string;
+  incidentId: string;
+  seq: number;
+  type: IncidentEventType;
+  actor: IncidentEventActor;
+  timestamp: number;
+  payload: Record<string, unknown>;
+}
+
+export interface CreateIncidentRequest {
+  name: string;
+  ownerName: string;
+  sessionId?: string;
+}
+
+export interface CreateIncidentResponse {
+  incident: IncidentInfo;
+  participant: ParticipantView;
+  token: string;
+  joinPath: string;
+  state: IncidentState;
+}
+
+export interface JoinIncidentRequest {
+  name: string;
+  sessionId?: string;
+}
+
+export interface JoinIncidentResponse {
+  incident: IncidentInfo;
+  participant: ParticipantView;
+  state: IncidentState;
+}
+
+export interface LeaveIncidentResponse {
+  ok: true;
+}

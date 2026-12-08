@@ -5,6 +5,13 @@ export interface ApiOptions {
   body?: unknown;
 }
 
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
 export async function apiFetch<T = unknown>(path: string, opts: ApiOptions = {}): Promise<T> {
   const headers: Record<string, string> = {};
   if (opts.body !== undefined) headers['content-type'] = 'application/json';
@@ -19,6 +26,6 @@ export async function apiFetch<T = unknown>(path: string, opts: ApiOptions = {})
   } catch {
     json = undefined;
   }
-  if (!res.ok) throw new Error(json?.error ?? `request failed (${res.status})`);
+  if (!res.ok) throw new ApiError(json?.error ?? `request failed (${res.status})`, res.status);
   return json as T;
 }
