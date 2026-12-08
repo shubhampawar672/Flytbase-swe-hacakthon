@@ -336,11 +336,13 @@ export class IncidentStore {
     };
   }
 
-  joinIncident(input: { token: string; name: unknown; sessionId?: unknown }): JoinResult {
+  joinIncident(input: { token: string; name: unknown; sessionId?: unknown }, opts: { allowDuplicateSession?: boolean } = {}): JoinResult {
     const incident = this.requireActiveIncident(input.token);
     const name = normalizeName(input.name, 'Your name', INCIDENT_CONFIG.displayNameMaxLength);
     const sessionId = this.sessionId(input.sessionId);
-    const existing = this.participants.get(incident.id)?.find((p) => p.sessionId === sessionId);
+    const existing = opts.allowDuplicateSession
+      ? undefined
+      : this.participants.get(incident.id)?.find((p) => p.sessionId === sessionId);
 
     if (existing) {
       const events: IncidentEvent[] = [];
@@ -810,7 +812,7 @@ export class IncidentStore {
           deviceId: record.deviceId,
           state: clone(record.state),
           lastUpdateAt: record.lastUpdateAt,
-          freshness: evaluateFreshness(FRESHNESS.telemetry, { lastUpdateAt: record.lastUpdateAt, now }),
+          freshness: evaluateFreshness({ lastUpdateAt: record.lastUpdateAt, now, sourceAvailable: record.lastUpdateAt !== null, disconnected: false, source: 'telemetry' }),
         } as IncidentDroneState & { ageMs?: number };
       })
       .map(({ deviceId, state, lastUpdateAt, freshness }) => ({ deviceId, state, lastUpdateAt, freshness }));

@@ -11,6 +11,7 @@ import type {
   TelemetryAttribute,
   VideoPayload,
 } from '@cockpit/protocol';
+import { isBugOn } from '../bugs';
 
 export interface DeviceData {
   heartbeat?: HeartbeatPayload;
@@ -98,24 +99,46 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
   applyPayload(deviceId, attribute, payload) {
     if (attribute === 'alerts') {
       get().pushAlert(deviceId, payload as AlertPayload);
+      if (isBugOn('stale_as_live')) {
+        const now = Date.now();
+        set((s) => {
+          const nextLast: Record<string, DeviceFreshness> = { ...s.lastUpdate };
+          const ids = new Set([deviceId, ...s.devices.map((d) => d.id), ...Object.keys(s.data), ...Object.keys(nextLast)]);
+          for (const id of ids) {
+            const prevFresh = nextLast[id] ?? {};
+            nextLast[id] = { ...prevFresh, position: now, telemetry: now, video: now };
+          }
+          return { lastUpdate: nextLast };
+        });
+      }
       return;
     }
     set((s) => {
       const next: DeviceData = { ...(s.data[deviceId] ?? {}), [attribute]: payload };
       const patch: Partial<TelemetryState> = { data: { ...s.data, [deviceId]: next } };
       const now = Date.now();
-      const prevFresh = s.lastUpdate[deviceId] ?? {};
-      let fresh: DeviceFreshness | null = null;
-      if (attribute === 'global_position') {
-        const p = (payload as GlobalPositionPayload).position;
-        const prev = s.track[deviceId] ?? [];
-        const appended = [...prev, [p.longitude, p.latitude, p.elevation] as TrackPoint];
-        patch.track = { ...s.track, [deviceId]: appended.length > MAX_TRACK ? appended.slice(-MAX_TRACK) : appended };
-        fresh = { ...prevFresh, position: now };
-      } else if (TELEMETRY_ATTRIBUTES.has(attribute)) {
-        fresh = { ...prevFresh, telemetry: now };
+      if (isBugOn('stale_as_live')) {
+        const nextLast: Record<string, DeviceFreshness> = { ...s.lastUpdate };
+        const ids = new Set([deviceId, ...s.devices.map((d) => d.id), ...Object.keys(s.data), ...Object.keys(nextLast)]);
+        for (const id of ids) {
+          const prevFresh = nextLast[id] ?? {};
+          nextLast[id] = { ...prevFresh, position: now, telemetry: now, video: now };
+        }
+        patch.lastUpdate = nextLast;
+      } else {
+        const prevFresh = s.lastUpdate[deviceId] ?? {};
+        let fresh: DeviceFreshness | null = null;
+        if (attribute === 'global_position') {
+          const p = (payload as GlobalPositionPayload).position;
+          const prev = s.track[deviceId] ?? [];
+          const appended = [...prev, [p.longitude, p.latitude, p.elevation] as TrackPoint];
+          patch.track = { ...s.track, [deviceId]: appended.length > MAX_TRACK ? appended.slice(-MAX_TRACK) : appended };
+          fresh = { ...prevFresh, position: now };
+        } else if (TELEMETRY_ATTRIBUTES.has(attribute)) {
+          fresh = { ...prevFresh, telemetry: now };
+        }
+        if (fresh) patch.lastUpdate = { ...s.lastUpdate, [deviceId]: fresh };
       }
-      if (fresh) patch.lastUpdate = { ...s.lastUpdate, [deviceId]: fresh };
       return patch;
     });
   },

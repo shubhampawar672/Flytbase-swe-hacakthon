@@ -85,6 +85,15 @@ export function createApp(opts: AppOptions) {
     });
   });
 
+  app.get('/api/_flags', (_req, res) => {
+    const raw = process.env.BUGS ?? '';
+    const flags = raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    res.json({ flags });
+  });
+
   app.get('/api/devices', async (_req, res) => {
     try {
       const devices = await sim.devices();

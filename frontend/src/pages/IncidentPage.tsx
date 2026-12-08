@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+﻿import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useParams } from 'react-router-dom';
 import type {
   IncidentContext,
@@ -181,7 +181,8 @@ export function IncidentPage() {
 
   async function join(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (joining || !token) return;
+    if (!isBugOn('double_join') && (joining || !token)) return;
+    if (isBugOn('double_join') && !token) return;
     setJoining(true);
     setError(null);
     const sessionId = getSessionId(token) ?? newSessionId();
@@ -194,7 +195,6 @@ export function IncidentPage() {
       lastSeqRef.current = result.state.lastSeq;
       setSelf(result.participant);
     } catch (caught) {
-      if (cancelled) return;
       if (caught instanceof ApiError && caught.status === 404) setPhase('not-found');
       else setError(messageFor(caught));
     } finally {
@@ -474,7 +474,7 @@ export function IncidentPage() {
             className="btn btn-primary incident-primary"
             type="submit"
             data-testid={TESTIDS.joinButton}
-            disabled={joining}
+            disabled={isBugOn('double_join') ? false : joining}
           >
             {joining ? 'Joining incident?' : 'Join incident'}
           </button>
@@ -792,7 +792,7 @@ export function IncidentPage() {
         </section>
       ) : null}
 
-      <error ? (
+      {error ? (
         <p className="incident-error" role="alert">
           {error}
         </p>
@@ -812,3 +812,4 @@ export function IncidentPage() {
     </main>
   );
 }
+

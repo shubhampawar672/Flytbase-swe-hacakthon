@@ -32,6 +32,11 @@ export const test = base.extend<Fixtures>({
 
     await use(async (opts) => {
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, ...opts });
+      // Block map tiles, terrain and imagery so N Cesium maps do not hammer the network/machine.
+      await ctx.route(
+        /google|cesium|ion|openstreetmap/i,
+        (route) => route.abort().catch(() => {}),
+      );
       const page = await ctx.newPage();
       const n = pages.length;
       contexts.push(ctx);
@@ -54,7 +59,19 @@ export const test = base.extend<Fixtures>({
       await testInfo.attach('console.log', { body: consoleLog.join('\n') || '(empty)', contentType: 'text/plain' });
       await testInfo.attach('socket-frames.log', { body: socketLog.join('\n') || '(empty)', contentType: 'text/plain' });
     }
-    for (const c of contexts) await c.close().catch(() => {});
+    // Never let teardown hang: each context gets 5s, and the whole loop is capped at 10s.
+    const closeAll = (async () => {
+      for (const c of contexts) {
+        await Promise.race([
+          c.close().catch(() => {}),
+          new Promise<void>((resolve) => setTimeout(resolve, 5_000)),
+        ]);
+      }
+    })();
+    await Promise.race([
+      closeAll,
+      new Promise<void>((resolve) => setTimeout(resolve, 10_000)),
+    ]);
   },
 });
 

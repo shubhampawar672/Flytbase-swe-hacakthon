@@ -1,5 +1,6 @@
 import { Router, type Response } from 'express';
 import type { CreateIncidentRequest, IncidentEvent, JoinIncidentRequest } from '@cockpit/protocol';
+import { isBugOn } from '../bugs.js';
 import {
   IncidentEndedError,
   IncidentForbiddenError,
@@ -58,7 +59,7 @@ export function incidentRouter(store: IncidentStore, broadcaster: IncidentBroadc
         token: req.params.token,
         name: body.name,
         sessionId: body.sessionId,
-      });
+      }, { allowDuplicateSession: isBugOn('double_join') });
       broadcaster.broadcast(result.incident.id, result.events);
       res.json({
         incident: result.incident,
