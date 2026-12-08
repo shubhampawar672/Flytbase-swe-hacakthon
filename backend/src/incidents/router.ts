@@ -1,19 +1,21 @@
 import { Router, type Response } from 'express';
-import type { CreateIncidentRequest, JoinIncidentRequest } from '@cockpit/protocol';
+import type { CreateIncidentRequest, IncidentEvent, JoinIncidentRequest } from '@cockpit/protocol';
 import {
   IncidentEndedError,
+  IncidentForbiddenError,
   IncidentNotFoundError,
   IncidentValidationError,
   type IncidentStore,
 } from './store.js';
 
 export interface IncidentBroadcaster {
-  broadcast(incidentId: string): void;
+  broadcast(incidentId: string, events?: IncidentEvent[]): void;
 }
 
 function fail(res: Response, error: unknown): void {
   if (error instanceof IncidentNotFoundError) return void res.status(404).json({ error: 'incident not found' });
   if (error instanceof IncidentEndedError) return void res.status(410).json({ error: 'incident has ended' });
+  if (error instanceof IncidentForbiddenError) return void res.status(403).json({ error: error.message });
   if (error instanceof IncidentValidationError) return void res.status(400).json({ error: error.message });
   console.error('[backend] incident request failed', error);
   res.status(500).json({ error: 'could not complete the request' });
@@ -34,7 +36,7 @@ export function incidentRouter(store: IncidentStore, broadcaster: IncidentBroadc
         ownerName: body.ownerName,
         sessionId: body.sessionId,
       });
-      broadcaster.broadcast(result.incident.id);
+      broadcaster.broadcast(result.incident.id, result.events);
       res.status(201).json({
         incident: result.incident,
         participant: result.participant,
@@ -55,7 +57,7 @@ export function incidentRouter(store: IncidentStore, broadcaster: IncidentBroadc
         name: body.name,
         sessionId: body.sessionId,
       });
-      broadcaster.broadcast(result.incident.id);
+      broadcaster.broadcast(result.incident.id, result.events);
       res.json({
         incident: result.incident,
         participant: result.participant,
@@ -71,8 +73,21 @@ export function incidentRouter(store: IncidentStore, broadcaster: IncidentBroadc
       const sessionId = sessionIdFrom((req.body as { sessionId?: unknown } | undefined)?.sessionId);
       if (!sessionId) return void res.status(400).json({ error: 'sessionId is required' });
       const result = store.leaveIncident(req.params.token, sessionId);
-      if (result.changed) broadcaster.broadcast(result.incidentId);
+      if (result.changed) broadcaster.broadcast(result.incidentId, result.event ? [result.event] : []);
       res.json({ ok: true });
+    } catch (error) {
+      fail(res, error);
+    }
+  });
+
+  r.post('/:token/location', (req, res) => {
+    try {
+      const body = (req.body ?? {}) as { sessionId?: unknown; lat?: unknown; lng?: unknown };
+      const sessionId = sessionIdFrom(body.sessionId);
+      if (!sessionId) return void res.status(400).json({ error: 'sessionId is required' });
+      const result = store.setLocation(req.params.token, sessionId, { lat: body.lat, lng: body.lng });
+      broadcaster.broadcast(result.incidentId, [result.event]);
+      res.json({ location: result.location });
     } catch (error) {
       fail(res, error);
     }

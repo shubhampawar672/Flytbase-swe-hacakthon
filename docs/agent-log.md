@@ -44,3 +44,73 @@ Verification:
   observed `disconnected`, rejoined with the same session and confirmed one owner row
   (no duplicate), and confirmed a wrong token returned 404.
 - Vite served `/incident/<token>` with status 200 and the app root.
+
+## 2026-12-08 - Slice 2: live incident state, pin, reconnect replay
+
+Prompt summary: implement only Slice 2: shared live incident state across tabs,
+server-derived status and elapsed time, owner-placed live incident pin, per-incident
+event sequence, and reconnect catch-up without duplicates or gaps. Do not build
+participant positions, drone panel, freshness, markers, chat, end-incident, review
+or bug flags. Reuse existing code, add no dependencies, keep the page usable at 375px.
+
+Decisions:
+- Kept everything in the existing backend/frontend services and in-memory store; no
+  database, auth, new service or dependency.
+- One append-only `IncidentEvent` stream per incident carries every mutation. Live
+  mutations broadcast `incident.event`; they do not broadcast a full state snapshot.
+- `incident.state` is sent on initial connection (`afterSeq <= 0`) or when the client
+  claims a sequence ahead of the server. This avoids per-mutation snapshots.
+- Reconnect sequence is sent in the socket handshake auth as
+  `{ token, sessionId, afterSeq }`. The server replays only events with
+  `seq > afterSeq`, in order, before emitting the new `participant_connected` event.
+- The frontend stores the latest applied sequence in `lastSeqRef`, calls
+  `incidentSocket.setAfterSeq()` after every accepted event/state, and the reducer
+  rejects `seq <= state.lastSeq`, so replay + live delivery is idempotent.
+- Location is owner-only via `POST /api/incidents/:token/location` with
+  `{ sessionId, lat, lng }`; non-owners receive 403. Coordinates are validated and
+  shared through the same event stream.
+- Elapsed time uses server `createdAt`/`serverTime` offset plus a shared tick constant,
+  not the browser's local start time.
+- Required testids added: `incident-status`, `incident-elapsed`, `incident-map`,
+  `incident-pin`, `incident-pin-position`, `incident-pin-updated`. Participant rows
+  keep `participant-row-${id}`. The live view also exposes `data-last-seq`.
+
+Problems:
+- Initial backend tests attached location/reconnect listeners after the triggering
+  POST/reconnect, so fast events were missed. Fixed by registering waiters before the
+  action and capturing reconnect `connected` events from a pre-connect collector.
+- A reducer test expected the event timestamp to equal the location's `updatedAt`;
+  fixed the fixture to timestamp the event at the same value.
+- Chrome DevTools offline emulation paused socket delivery but did not drop the
+  WebSocket, so the browser pass verified stale-while-offline and catch-up-on-restore.
+  A separate socket-level check explicitly disconnected/reconnected and verified replay.
+
+Verification:
+- `npm run typecheck` passed for protocol, backend, simulator and frontend.
+- `npm test` passed: backend 15 tests, simulator 13, frontend 17, protocol 2.
+- `npm run build -w frontend` passed (Vite production build, including Cesium chunk).
+- Live socket check: owner + field sockets; owner pin move seen by both; field
+  disconnected; owner moved the pin twice while field was offline; field reconnected
+  with `afterSeq=6` and replayed seq `7,8,9,10` exactly once, contiguous, final pin
+  `35.6762, 139.6503` matched the REST state.
+- Headless Chrome at 375×812: two live tabs, required testids present, status `active`,
+  elapsed ticking, map/pin visible, no horizontal overflow. With tab B network-offline
+  it stayed at seq 8 / old pin while tab A moved twice; on restore it reached seq 10 /
+  `35.67620, 139.65030` and reconnected.
+
+Files changed:
+- `protocol/src/index.ts`: location/event/state types, socket `EVENT`, reconnect/elapsed/map config.
+- `backend/src/incidents/store.ts`: location state, owner check, seq metadata, events on mutations.
+- `backend/src/incidents/router.ts`: location route, 403 mapping, event-aware broadcaster.
+- `backend/src/incidents/socket.ts`: handshake `afterSeq`, replay before connected, event broadcast.
+- `backend/tests/incidents.test.ts`: live location, reconnect replay, idempotent presence tests.
+- `frontend/src/incidents/state.ts`: idempotent event reducer, state acceptance, formatting helpers.
+- `frontend/src/incidents/state.test.ts`: reducer, duplicate/out-of-order, formatting tests.
+- `frontend/src/socket/incident-socket.ts`: `onEvent`, `setAfterSeq`, handshake and reconnect auth.
+- `frontend/src/api/incidents.ts`: owner location API call.
+- `frontend/src/components/cesium-viewer.ts`: extracted viewer setup/terrain helpers.
+- `frontend/src/components/CesiumMap.tsx`: reuse extracted Cesium helpers.
+- `frontend/src/components/IncidentMap.tsx`: incident map, owner placement, pin entity and overlay.
+- `frontend/src/pages/IncidentPage.tsx`: status/elapsed header, event application, map, seq tracking.
+- `frontend/src/testids.ts`: Slice 2 testids.
+- `frontend/src/styles.css`: status row, incident map/pin/meta, 375px responsive rules.

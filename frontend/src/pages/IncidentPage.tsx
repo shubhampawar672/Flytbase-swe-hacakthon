@@ -1,11 +1,13 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useParams } from 'react-router-dom';
 import type { IncidentState, ParticipantView } from '@cockpit/protocol';
 import { INCIDENT_CONFIG } from '@cockpit/protocol';
 import { ApiError } from '../api/client';
-import { getIncident, joinIncident, leaveIncident } from '../api/incidents';
+import { getIncident, joinIncident, leaveIncident, setIncidentLocation } from '../api/incidents';
+import { IncidentMap } from '../components/IncidentMap';
 import { ParticipantList } from '../components/ParticipantList';
 import { config } from '../config';
+import { acceptIncidentState, applyIncidentEvent, formatElapsed } from '../incidents/state';
 import {
   clearIncidentSession,
   getDisplayName,
@@ -35,6 +37,15 @@ export function IncidentPage() {
   const [error, setError] = useState<string | null>(null);
   const [connection, setConnection] = useState<SocketStatus>('disconnected');
   const [copied, setCopied] = useState(false);
+  const [placingPin, setPlacingPin] = useState(false);
+  const [clockNow, setClockNow] = useState(() => Date.now());
+  const clockOffsetRef = useRef(0);
+  const lastSeqRef = useRef(0);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setClockNow(Date.now()), INCIDENT_CONFIG.elapsedTickMs);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -50,6 +61,8 @@ export function IncidentPage() {
       .then(async (loaded) => {
         if (cancelled) return;
         setState(loaded);
+        clockOffsetRef.current = loaded.serverTime - Date.now();
+        lastSeqRef.current = loaded.lastSeq;
         setPhase('ready');
         const storedSession = getSessionId(token);
         const storedName = getDisplayName(token);
@@ -59,6 +72,8 @@ export function IncidentPage() {
           const result = await joinIncident(token, { name: storedName, sessionId: storedSession });
           if (cancelled) return;
           setState(result.state);
+          clockOffsetRef.current = result.state.serverTime - Date.now();
+          lastSeqRef.current = result.state.lastSeq;
           setSelf(result.participant);
         } catch (caught) {
           if (cancelled) return;
@@ -89,11 +104,33 @@ export function IncidentPage() {
     }
     const sessionId = getSessionId(token);
     if (!sessionId) return;
-    const offState = incidentSocket.onState(setState);
+
+    const offState = incidentSocket.onState((incoming) => {
+      setState((current) => {
+        const next = acceptIncidentState(current, incoming);
+        lastSeqRef.current = next.lastSeq;
+        incidentSocket.setAfterSeq(next.lastSeq);
+        if (next !== current) clockOffsetRef.current = next.serverTime - Date.now();
+        return next;
+      });
+    });
+    const offEvent = incidentSocket.onEvent((event) => {
+      setState((current) => {
+        if (!current) return current;
+        const next = applyIncidentEvent(current, event);
+        if (next === current) return current;
+        lastSeqRef.current = next.lastSeq;
+        clockOffsetRef.current = next.serverTime - Date.now();
+        incidentSocket.setAfterSeq(next.lastSeq);
+        return next;
+      });
+    });
     const offStatus = incidentSocket.onStatus(setConnection);
-    incidentSocket.connect(config.apiUrl, token, sessionId);
+    incidentSocket.setAfterSeq(lastSeqRef.current);
+    incidentSocket.connect(config.apiUrl, token, sessionId, lastSeqRef.current);
     return () => {
       offState();
+      offEvent();
       offStatus();
       incidentSocket.disconnect();
     };
@@ -110,11 +147,27 @@ export function IncidentPage() {
       setSessionId(token, sessionId);
       setDisplayName(token, name.trim());
       setState(result.state);
+      clockOffsetRef.current = result.state.serverTime - Date.now();
+      lastSeqRef.current = result.state.lastSeq;
       setSelf(result.participant);
     } catch (caught) {
       setError(messageFor(caught));
     } finally {
       setJoining(false);
+    }
+  }
+
+  async function placePin(lat: number, lng: number) {
+    const sessionId = getSessionId(token);
+    if (!sessionId || placingPin) return;
+    setPlacingPin(true);
+    setError(null);
+    try {
+      await setIncidentLocation(token, { sessionId, lat, lng });
+    } catch (caught) {
+      setError(messageFor(caught));
+    } finally {
+      setPlacingPin(false);
     }
   }
 
@@ -133,6 +186,8 @@ export function IncidentPage() {
       setName('');
       const loaded = await getIncident(token);
       setState(loaded);
+      clockOffsetRef.current = loaded.serverTime - Date.now();
+      lastSeqRef.current = loaded.lastSeq;
     } catch (caught) {
       setError(messageFor(caught));
     } finally {
@@ -199,6 +254,8 @@ export function IncidentPage() {
   if (!state) return null;
 
   const shareUrl = `${window.location.origin}/incident/${token}`;
+  const serverNow = clockNow + clockOffsetRef.current;
+  const elapsed = formatElapsed(serverNow - state.incident.createdAt);
 
   if (!self) {
     return (
@@ -261,11 +318,27 @@ export function IncidentPage() {
       data-incident-status={state.incident.status}
       data-self-participant-id={self.id}
       data-connection={connection}
+      data-last-seq={state.lastSeq}
     >
       <header className="incident-top">
         <div>
           <p className="incident-eyebrow">Live incident</p>
           <h1 data-testid={TESTIDS.incidentTitle}>{state.incident.name}</h1>
+          <div className="incident-status-row">
+            <span
+              className="pill incident-status status-active"
+              data-testid={TESTIDS.incidentStatus}
+              data-incident-status={state.incident.status}
+            >
+              {state.incident.status}
+            </span>
+            <span className="incident-elapsed">
+              Running{' '}
+              <strong data-testid={TESTIDS.incidentElapsed} aria-label={`Running for ${elapsed}`}>
+                {elapsed}
+              </strong>
+            </span>
+          </div>
           <p className="muted">
             You are {self.role === 'owner' ? 'the owner' : 'a participant'} as {self.name}
           </p>
@@ -277,6 +350,18 @@ export function IncidentPage() {
           {connection}
         </span>
       </header>
+
+      <section className="incident-card" aria-labelledby="location-heading">
+        <div className="incident-card-head">
+          <h2 id="location-heading">Incident location</h2>
+          {placingPin ? <span className="muted">Saving…</span> : null}
+        </div>
+        <IncidentMap
+          location={state.location}
+          canPlace={self.role === 'owner'}
+          onPlace={placePin}
+        />
+      </section>
 
       <section className="incident-card" aria-labelledby="participants-heading">
         <div className="incident-card-head">

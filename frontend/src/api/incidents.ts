@@ -5,6 +5,8 @@ import {
   type JoinIncidentRequest,
   type JoinIncidentResponse,
   type LeaveIncidentResponse,
+  type SetIncidentLocationRequest,
+  type SetIncidentLocationResponse,
 } from '@cockpit/protocol';
 import { apiFetch } from './client';
 
@@ -27,5 +29,15 @@ export function leaveIncident(token: string, sessionId: string): Promise<LeaveIn
   return apiFetch<LeaveIncidentResponse>(`/api/incidents/${encodeURIComponent(token)}/leave`, {
     method: 'POST',
     body: { sessionId },
+  });
+}
+
+export function setIncidentLocation(
+  token: string,
+  body: SetIncidentLocationRequest,
+): Promise<SetIncidentLocationResponse> {
+  return apiFetch<SetIncidentLocationResponse>(`/api/incidents/${encodeURIComponent(token)}/location`, {
+    method: 'POST',
+    body,
   });
 }

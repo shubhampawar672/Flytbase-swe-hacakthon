@@ -227,6 +227,7 @@ export type ParticipantStatus = 'joined' | 'connected' | 'disconnected' | 'left'
 export type IncidentEventType =
   | 'incident_started'
   | 'incident_ended'
+  | 'incident_location_updated'
   | 'participant_joined'
   | 'participant_left'
   | 'participant_connected'
@@ -251,10 +252,17 @@ export const INCIDENT_CONFIG = {
   socketReconnectDelayMaxMs: 5000,
   socketServerKickRetryMs: 1000,
   socketRejectedRetryMs: 2000,
+  elapsedTickMs: 1000,
+  coordinateDecimals: 5,
+  mapDefaultLongitude: 0,
+  mapDefaultLatitude: 20,
+  mapDefaultHeightM: 20000000,
+  mapFlyHeightM: 1200,
 } as const;
 
 export const INCIDENT_SOCKET_EVENTS = {
   STATE: 'incident.state',
+  EVENT: 'incident.event',
   ERROR: 'incident.error',
   LEAVE: 'incident.leave',
 } as const;
@@ -277,9 +285,19 @@ export interface ParticipantView {
   lastSeenAt: number;
 }
 
+export interface IncidentLocation {
+  lat: number;
+  lng: number;
+  updatedAt: number;
+  updatedBy: string;
+}
+
 export interface IncidentState {
   incident: IncidentInfo;
   participants: ParticipantView[];
+  location: IncidentLocation | null;
+  lastSeq: number;
+  serverTime: number;
 }
 
 export interface IncidentEventActor {
@@ -324,4 +342,14 @@ export interface JoinIncidentResponse {
 
 export interface LeaveIncidentResponse {
   ok: true;
+}
+
+export interface SetIncidentLocationRequest {
+  sessionId: string;
+  lat: number;
+  lng: number;
+}
+
+export interface SetIncidentLocationResponse {
+  location: IncidentLocation;
 }

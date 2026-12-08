@@ -1,5 +1,5 @@
 import type { Server } from 'socket.io';
-import { INCIDENT_CONFIG, INCIDENT_SOCKET_EVENTS } from '@cockpit/protocol';
+import { INCIDENT_CONFIG, INCIDENT_SOCKET_EVENTS, type IncidentEvent } from '@cockpit/protocol';
 import type { IncidentBroadcaster } from './router.js';
 import type { IncidentStore } from './store.js';
 
@@ -11,13 +11,17 @@ function authString(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
+function authSeq(value: unknown): number {
+  const seq = typeof value === 'number' ? value : Number(value);
+  return Number.isInteger(seq) && seq > 0 ? seq : 0;
+}
+
 export function attachIncidentSocket(io: Server, store: IncidentStore): IncidentBroadcaster {
   const nsp = io.of(INCIDENT_CONFIG.namespace);
   const connections = new Map<string, number>();
 
-  const broadcast = (incidentId: string) => {
-    const state = store.stateForIncident(incidentId);
-    if (state) nsp.to(room(incidentId)).emit(INCIDENT_SOCKET_EVENTS.STATE, state);
+  const emitEvents = (incidentId: string, events: IncidentEvent[] = []) => {
+    for (const event of events) nsp.to(room(incidentId)).emit(INCIDENT_SOCKET_EVENTS.EVENT, event);
   };
 
   nsp.use((socket, next) => {
@@ -31,6 +35,7 @@ export function attachIncidentSocket(io: Server, store: IncidentStore): Incident
     socket.data.incidentId = state.incident.id;
     socket.data.token = token;
     socket.data.sessionId = sessionId;
+    socket.data.afterSeq = authSeq(auth.afterSeq);
     next();
   });
 
@@ -38,18 +43,36 @@ export function attachIncidentSocket(io: Server, store: IncidentStore): Incident
     const incidentId = socket.data.incidentId as string;
     const token = socket.data.token as string;
     const sessionId = socket.data.sessionId as string;
+    const afterSeq = socket.data.afterSeq as number;
     const key = `${incidentId}:${sessionId}`;
 
     socket.join(room(incidentId));
     connections.set(key, (connections.get(key) ?? 0) + 1);
+
+    // Replay missed events before the connected event so a reconnecting tab catches up in order.
+    const lastSeq = store.stateForIncident(incidentId)?.lastSeq ?? 0;
+    if (afterSeq > 0 && afterSeq <= lastSeq) {
+      for (const event of store.eventsForIncident(incidentId)) {
+        if (event.seq > afterSeq) socket.emit(INCIDENT_SOCKET_EVENTS.EVENT, event);
+      }
+    } else if (afterSeq > lastSeq) {
+      const state = store.stateForIncident(incidentId);
+      if (state) socket.emit(INCIDENT_SOCKET_EVENTS.STATE, state);
+    }
+
     const connected = store.markConnected(token, sessionId);
-    if (connected?.changed) broadcast(incidentId);
-    else socket.emit(INCIDENT_SOCKET_EVENTS.STATE, store.stateForIncident(incidentId));
+    if (connected?.event) emitEvents(incidentId, [connected.event]);
+
+    // A client with no sequence yet gets a current snapshot (including its connected status).
+    if (afterSeq <= 0) {
+      const state = store.stateForIncident(incidentId);
+      if (state) socket.emit(INCIDENT_SOCKET_EVENTS.STATE, state);
+    }
 
     socket.on(INCIDENT_SOCKET_EVENTS.LEAVE, () => {
       connections.delete(key);
       const left = store.leaveIncident(token, sessionId);
-      if (left.changed) broadcast(left.incidentId);
+      if (left.event) emitEvents(left.incidentId, [left.event]);
       socket.leave(room(incidentId));
       socket.disconnect(true);
     });
@@ -62,9 +85,9 @@ export function attachIncidentSocket(io: Server, store: IncidentStore): Incident
       }
       connections.delete(key);
       const disconnected = store.markDisconnected(token, sessionId);
-      if (disconnected?.changed) broadcast(disconnected.incidentId);
+      if (disconnected?.event) emitEvents(disconnected.incidentId, [disconnected.event]);
     });
   });
 
-  return { broadcast };
+  return { broadcast: emitEvents };
 }

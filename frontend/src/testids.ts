@@ -34,6 +34,12 @@ export const TESTIDS = {
   incidentLoading: 'incident-loading',
   incidentConnection: 'incident-connection',
   incidentView: 'incident-view',
+  incidentStatus: 'incident-status',
+  incidentElapsed: 'incident-elapsed',
+  incidentMap: 'incident-map',
+  incidentPin: 'incident-pin',
+  incidentPinPosition: 'incident-pin-position',
+  incidentPinUpdated: 'incident-pin-updated',
 } as const;
 
 export const deviceRowTestId = (id: string) => `device-row-${id}`;

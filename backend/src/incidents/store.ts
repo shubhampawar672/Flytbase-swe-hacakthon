@@ -5,6 +5,7 @@ import {
   type IncidentEventActor,
   type IncidentEventType,
   type IncidentInfo,
+  type IncidentLocation,
   type IncidentState,
   type ParticipantRole,
   type ParticipantStatus,
@@ -32,10 +33,18 @@ export class IncidentValidationError extends Error {
   }
 }
 
+export class IncidentForbiddenError extends Error {
+  constructor(message = 'not allowed') {
+    super(message);
+    this.name = 'IncidentForbiddenError';
+  }
+}
+
 interface StoredIncident extends IncidentInfo {
   token: string;
   ownerSessionId: string;
   nextSeq: number;
+  location: IncidentLocation | null;
 }
 
 interface StoredParticipant extends ParticipantView {
@@ -47,10 +56,17 @@ export interface JoinResult {
   participant: ParticipantView;
   state: IncidentState;
   created: boolean;
+  events: IncidentEvent[];
 }
 
 export interface CreateResult extends JoinResult {
   token: string;
+}
+
+export interface LocationResult {
+  incidentId: string;
+  location: IncidentLocation;
+  event: IncidentEvent;
 }
 
 export interface IncidentStoreOptions {
@@ -64,6 +80,14 @@ function normalizeName(value: unknown, label: string, maxLength: number): string
   if (!name) throw new IncidentValidationError(`${label} is required`);
   if (name.length > maxLength) throw new IncidentValidationError(`${label} must be ${maxLength} characters or fewer`);
   return name;
+}
+
+function numberInRange(value: unknown, min: number, max: number, label: string): number {
+  const number = typeof value === 'number' ? value : Number.NaN;
+  if (!Number.isFinite(number) || number < min || number > max) {
+    throw new IncidentValidationError(`${label} must be between ${min} and ${max}`);
+  }
+  return number;
 }
 
 function publicIncident(incident: StoredIncident): IncidentInfo {
@@ -118,6 +142,7 @@ export class IncidentStore {
       createdAt,
       ownerSessionId: sessionId,
       nextSeq: 1,
+      location: null,
     };
     const owner: StoredParticipant = {
       id: this.newId(),
@@ -135,8 +160,10 @@ export class IncidentStore {
     this.participants.set(incident.id, [owner]);
     this.events.set(incident.id, []);
 
-    this.append(incident, 'incident_started', owner, { name, ownerParticipantId: owner.id });
-    this.append(incident, 'participant_joined', owner, { participantId: owner.id, name: owner.name, role: owner.role });
+    const events = [
+      this.append(incident, 'incident_started', owner, { name, ownerParticipantId: owner.id }),
+      this.append(incident, 'participant_joined', owner, { participantId: owner.id, name: owner.name, role: owner.role }),
+    ];
 
     return {
       token,
@@ -144,6 +171,7 @@ export class IncidentStore {
       incident: publicIncident(incident),
       participant: publicParticipant(owner),
       state: this.state(incident),
+      events,
     };
   }
 
@@ -154,16 +182,19 @@ export class IncidentStore {
     const existing = this.participants.get(incident.id)?.find((p) => p.sessionId === sessionId);
 
     if (existing) {
+      const events: IncidentEvent[] = [];
       if (existing.status === 'left') {
         existing.status = 'joined';
         existing.name = name;
         existing.lastSeenAt = this.now();
-        this.append(incident, 'participant_joined', existing, {
-          participantId: existing.id,
-          name: existing.name,
-          role: existing.role,
-          rejoined: true,
-        });
+        events.push(
+          this.append(incident, 'participant_joined', existing, {
+            participantId: existing.id,
+            name: existing.name,
+            role: existing.role,
+            rejoined: true,
+          }),
+        );
       } else {
         existing.lastSeenAt = this.now();
       }
@@ -172,6 +203,7 @@ export class IncidentStore {
         incident: publicIncident(incident),
         participant: publicParticipant(existing),
         state: this.state(incident),
+        events,
       };
     }
 
@@ -187,7 +219,7 @@ export class IncidentStore {
       lastSeenAt: joinedAt,
     };
     this.participants.get(incident.id)?.push(participant);
-    this.append(incident, 'participant_joined', participant, {
+    const event = this.append(incident, 'participant_joined', participant, {
       participantId: participant.id,
       name: participant.name,
       role: participant.role,
@@ -198,10 +230,11 @@ export class IncidentStore {
       incident: publicIncident(incident),
       participant: publicParticipant(participant),
       state: this.state(incident),
+      events: [event],
     };
   }
 
-  leaveIncident(token: string, sessionId: string): { incidentId: string; changed: boolean } {
+  leaveIncident(token: string, sessionId: string): { incidentId: string; changed: boolean; event?: IncidentEvent } {
     const incident = this.findByToken(token);
     if (!incident) throw new IncidentNotFoundError();
     const participant = this.findParticipant(incident.id, sessionId);
@@ -209,11 +242,11 @@ export class IncidentStore {
 
     participant.status = 'left';
     participant.lastSeenAt = this.now();
-    this.append(incident, 'participant_left', participant, {
+    const event = this.append(incident, 'participant_left', participant, {
       participantId: participant.id,
       reason: 'leave',
     });
-    return { incidentId: incident.id, changed: true };
+    return { incidentId: incident.id, changed: true, event };
   }
 
   hasParticipant(token: string, sessionId: string): boolean {
@@ -223,7 +256,10 @@ export class IncidentStore {
     return Boolean(participant && participant.status !== 'left');
   }
 
-  markConnected(token: string, sessionId: string): { incidentId: string; changed: boolean } | null {
+  markConnected(
+    token: string,
+    sessionId: string,
+  ): { incidentId: string; changed: boolean; event?: IncidentEvent } | null {
     const incident = this.findByToken(token);
     if (!incident) return null;
     const participant = this.findParticipant(incident.id, sessionId);
@@ -231,22 +267,41 @@ export class IncidentStore {
     participant.lastSeenAt = this.now();
     if (participant.status === 'connected') return { incidentId: incident.id, changed: false };
     participant.status = 'connected';
-    this.append(incident, 'participant_connected', participant, { participantId: participant.id });
-    return { incidentId: incident.id, changed: true };
+    const event = this.append(incident, 'participant_connected', participant, { participantId: participant.id });
+    return { incidentId: incident.id, changed: true, event };
   }
 
-  markDisconnected(token: string, sessionId: string): { incidentId: string; changed: boolean } | null {
+  markDisconnected(
+    token: string,
+    sessionId: string,
+  ): { incidentId: string; changed: boolean; event?: IncidentEvent } | null {
     const incident = this.findByToken(token);
     if (!incident) return null;
     const participant = this.findParticipant(incident.id, sessionId);
     if (!participant || participant.status === 'left' || participant.status === 'disconnected') return null;
     participant.status = 'disconnected';
     participant.lastSeenAt = this.now();
-    this.append(incident, 'participant_disconnected', participant, {
+    const event = this.append(incident, 'participant_disconnected', participant, {
       participantId: participant.id,
       reason: 'disconnect',
     });
-    return { incidentId: incident.id, changed: true };
+    return { incidentId: incident.id, changed: true, event };
+  }
+
+  setLocation(token: string, sessionId: string, input: { lat: unknown; lng: unknown }): LocationResult {
+    const incident = this.requireActiveIncident(token);
+    const participant = this.findParticipant(incident.id, sessionId);
+    if (!participant || participant.status === 'left') throw new IncidentForbiddenError('join required');
+    if (participant.role !== 'owner') throw new IncidentForbiddenError('only the owner can set the incident location');
+
+    const lat = numberInRange(input.lat, -90, 90, 'Latitude');
+    const lng = numberInRange(input.lng, -180, 180, 'Longitude');
+    const updatedAt = this.now();
+    const location: IncidentLocation = { lat, lng, updatedAt, updatedBy: participant.id };
+    incident.location = location;
+    participant.lastSeenAt = updatedAt;
+    const event = this.append(incident, 'incident_location_updated', participant, { location });
+    return { incidentId: incident.id, location, event };
   }
 
   stateForToken(token: string): IncidentState | null {
@@ -273,9 +328,13 @@ export class IncidentStore {
       if (a.role !== b.role) return a.role === 'owner' ? -1 : 1;
       return a.joinedAt - b.joinedAt;
     });
+    const events = this.events.get(incident.id) ?? [];
     return {
       incident: publicIncident(incident),
       participants: participants.map(publicParticipant),
+      location: incident.location ? { ...incident.location } : null,
+      lastSeq: events.length > 0 ? events[events.length - 1].seq : 0,
+      serverTime: this.now(),
     };
   }
 

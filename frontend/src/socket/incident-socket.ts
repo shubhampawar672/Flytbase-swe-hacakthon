@@ -1,32 +1,44 @@
 import { io, type Socket } from 'socket.io-client';
-import { INCIDENT_CONFIG, INCIDENT_SOCKET_EVENTS, type IncidentState } from '@cockpit/protocol';
+import { INCIDENT_CONFIG, INCIDENT_SOCKET_EVENTS, type IncidentEvent, type IncidentState } from '@cockpit/protocol';
 import type { SocketStatus } from './socket-client';
 
 type StateHandler = (state: IncidentState) => void;
+type EventHandler = (event: IncidentEvent) => void;
 type StatusHandler = (status: SocketStatus) => void;
 
 export class IncidentSocketClient {
   status: SocketStatus = 'disconnected';
 
   private socket: Socket | null = null;
+  private afterSeq = 0;
   private stateHandlers = new Set<StateHandler>();
+  private eventHandlers = new Set<EventHandler>();
   private statusHandlers = new Set<StatusHandler>();
 
-  connect(url: string, token: string, sessionId: string): void {
+  connect(url: string, token: string, sessionId: string, afterSeq = this.afterSeq): void {
     if (this.socket) this.disconnect();
+    this.afterSeq = Math.max(0, Math.floor(afterSeq));
     this.setStatus('connecting');
     const socket = io(`${url}${INCIDENT_CONFIG.namespace}`, {
-      auth: { token, sessionId },
+      auth: { token, sessionId, afterSeq: this.afterSeq },
       reconnection: true,
       reconnectionDelay: INCIDENT_CONFIG.socketReconnectDelayMs,
       reconnectionDelayMax: INCIDENT_CONFIG.socketReconnectDelayMaxMs,
     });
     this.socket = socket;
 
-    socket.on('connect', () => this.setStatus('connected'));
+    socket.on('connect', () => {
+      // socket.io reuses auth on reconnection; keep it at the latest applied sequence.
+      socket.auth = { ...(socket.auth as Record<string, unknown>), afterSeq: this.afterSeq };
+      this.setStatus('connected');
+    });
 
     socket.on(INCIDENT_SOCKET_EVENTS.STATE, (payload: IncidentState) => {
       for (const handler of this.stateHandlers) handler(payload);
+    });
+
+    socket.on(INCIDENT_SOCKET_EVENTS.EVENT, (payload: IncidentEvent) => {
+      for (const handler of this.eventHandlers) handler(payload);
     });
 
     socket.on('connect_error', () => {
@@ -68,6 +80,21 @@ export class IncidentSocketClient {
     return () => {
       this.stateHandlers.delete(handler);
     };
+  }
+
+  onEvent(handler: EventHandler): () => void {
+    this.eventHandlers.add(handler);
+    return () => {
+      this.eventHandlers.delete(handler);
+    };
+  }
+
+  setAfterSeq(seq: number): void {
+    if (!Number.isInteger(seq) || seq < 0) return;
+    this.afterSeq = seq;
+    if (this.socket) {
+      this.socket.auth = { ...(this.socket.auth as Record<string, unknown>), afterSeq: seq };
+    }
   }
 
   onStatus(handler: StatusHandler): () => void {
