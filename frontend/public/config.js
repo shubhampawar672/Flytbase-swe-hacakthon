@@ -1,1 +1,1 @@
-window.__config = { apiUrl: 'http://localhost:4000', whepUrl: 'http://localhost:8889', orgId: 'flytbase', mapTiles: 'google', mapTerrain: 'world', ionToken: '' };
+window.__config = { apiUrl: 'https://cautious-space-bassoon-qxxv4w5v6jg2464q-4000.app.github.dev', whepUrl: 'https://cautious-space-bassoon-qxxv4w5v6jg2464q-8889.app.github.dev', orgId: 'flytbase', mapTiles: 'google', mapTerrain: 'world', ionToken: '' };

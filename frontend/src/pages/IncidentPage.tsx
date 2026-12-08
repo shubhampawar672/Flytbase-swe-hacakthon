@@ -9,7 +9,14 @@ import type {
 } from '@cockpit/protocol';
 import { INCIDENT_CONFIG } from '@cockpit/protocol';
 import { ApiError } from '../api/client';
-import { createMarker, createMessage, endIncident, getIncident, getIncidentHistory, joinIncident, leaveIncident, setIncidentLocation } from '../api/incidents';
+import {
+  createMarker,
+  createMessage,
+  getIncident,
+  joinIncident,
+  leaveIncident,
+  setIncidentLocation,
+} from '../api/incidents';
 import { ChatPanel } from '../components/ChatPanel';
 import { DroneMapPanel } from '../components/DroneMapPanel';
 import { DronePanel } from '../components/DronePanel';
@@ -50,9 +57,126 @@ interface PendingArea {
   supersedes: string | null;
 }
 
+const COPIED_RESET_MS = 2000;
+
 function messageFor(error: unknown): string {
   return error instanceof Error ? error.message : 'Something went wrong';
 }
+
+/* ------------------------------------------------------------------ */
+/* Read-only view for ended incidents (owner, participant or visitor)  */
+/* ------------------------------------------------------------------ */
+
+interface EndedIncidentViewProps {
+  state: IncidentState;
+  self: ParticipantView | null;
+  serverNow: number;
+  leaving: boolean;
+  error: string | null;
+  onLeave: () => void;
+}
+
+function EndedIncidentView({
+  state,
+  self,
+  serverNow,
+  leaving,
+  error,
+  onLeave,
+}: EndedIncidentViewProps) {
+  const isOwner = self?.role === 'owner';
+  const view = isOwner ? 'ended-owner' : 'ended-history';
+
+  return (
+    <main
+      className="incident-shell"
+      data-view={view}
+      data-testid={TESTIDS.incidentView}
+      data-incident-id={state.incident.id}
+      data-incident-status={state.incident.status}
+    >
+      <header className="incident-hero">
+        <p className="incident-eyebrow">Ended incident</p>
+        <h1 data-testid={TESTIDS.incidentTitle}>{state.incident.name}</h1>
+        <p className="muted">
+          {isOwner
+            ? 'Incident ended. Owner controls.'
+            : 'This incident has ended. Read-only record.'}
+        </p>
+      </header>
+
+      <section className="incident-card" aria-labelledby="ended-participants-heading">
+        <div className="incident-card-head">
+          <h2 id="ended-participants-heading">Participants</h2>
+        </div>
+        <div className="incident-card-body">
+          <span className="muted">{state.participants.length} participants</span>
+          <ul>
+            {state.participants.map((participant) => (
+              <li key={participant.id}>
+                {participant.name} ({participant.role}){' '}
+                <span className="muted">
+                  joined {formatElapsed(serverNow - participant.joinedAt)} ago
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </section>
+
+      <section className="incident-card" aria-labelledby="ended-timing-heading">
+        <div className="incident-card-head">
+          <h2 id="ended-timing-heading">Timeline</h2>
+        </div>
+        <div className="incident-card-body" data-testid={TESTIDS.incidentWhatHappened}>
+          <p>
+            Started:{' '}
+            <strong data-testid="history-started-at">
+              {new Date(state.incident.createdAt).toLocaleString()}
+            </strong>
+          </p>
+          {state.incident.endedAt ? (
+            <p>
+              Ended:{' '}
+              <strong data-testid="history-ended-at">
+                {new Date(state.incident.endedAt).toLocaleString()}
+              </strong>
+            </p>
+          ) : null}
+          <p>
+            <strong data-testid="history-item-count">
+              {state.itemCount ?? 0} items shared
+            </strong>
+          </p>
+        </div>
+      </section>
+
+      {error ? (
+        <p className="incident-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+
+      {self ? (
+        <footer className="incident-actions">
+          <button
+            className="btn btn-ghost"
+            type="button"
+            data-testid={TESTIDS.leaveIncidentButton}
+            onClick={onLeave}
+            disabled={leaving}
+          >
+            {leaving ? 'Leaving…' : 'Leave incident'}
+          </button>
+        </footer>
+      ) : null}
+    </main>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Page                                                               */
+/* ------------------------------------------------------------------ */
 
 export function IncidentPage() {
   const { token = '' } = useParams();
@@ -76,12 +200,37 @@ export function IncidentPage() {
   const clockOffsetRef = useRef(0);
   const lastSeqRef = useRef(0);
   const savingMarkerRef = useRef(false);
+  const joiningRef = useRef(false);
 
+  function syncFromState(next: IncidentState) {
+    clockOffsetRef.current = next.serverTime - Date.now();
+    lastSeqRef.current = next.lastSeq;
+  }
+
+  function resetTools() {
+    setTool('idle');
+    setPendingMarker(null);
+    setPendingArea(null);
+    setDraftPoints([]);
+  }
+
+  // Elapsed-time ticker
   useEffect(() => {
-    const timer = window.setInterval(() => setClockNow(Date.now()), INCIDENT_CONFIG.elapsedTickMs);
+    const timer = window.setInterval(
+      () => setClockNow(Date.now()),
+      INCIDENT_CONFIG.elapsedTickMs,
+    );
     return () => window.clearInterval(timer);
   }, []);
 
+  // Reset "Copied" label
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), COPIED_RESET_MS);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  // Load incident (and auto-rejoin stored session) whenever the token changes
   useEffect(() => {
     let cancelled = false;
     setPhase('loading');
@@ -90,44 +239,49 @@ export function IncidentPage() {
     setError(null);
     setCopied(false);
     setConnection('disconnected');
-    setTool('idle');
-    setPendingMarker(null);
-    setPendingArea(null);
-    setDraftPoints([]);
+    resetTools();
     setContextPosition(null);
     setPanRequest(null);
     setPinSaving(false);
     savingMarkerRef.current = false;
+    lastSeqRef.current = 0;
     incidentSocket.disconnect();
 
     getIncident(token, getSessionId(token) ?? undefined)
       .then(async (loaded) => {
         if (cancelled) return;
         setState(loaded);
-        clockOffsetRef.current = loaded.serverTime - Date.now();
-        lastSeqRef.current = loaded.lastSeq;
+        syncFromState(loaded);
         setPhase('ready');
+
         const storedSession = getSessionId(token);
         const storedName = getDisplayName(token);
         if (!storedSession || !storedName) return;
         setName(storedName);
+
         try {
-          const result = await joinIncident(token, { name: storedName, sessionId: storedSession });
+          const result = await joinIncident(token, {
+            name: storedName,
+            sessionId: storedSession,
+          });
           if (cancelled) return;
           setState(result.state);
-          clockOffsetRef.current = result.state.serverTime - Date.now();
-          lastSeqRef.current = result.state.lastSeq;
+          syncFromState(result.state);
           setSelf(result.participant);
         } catch (caught) {
           if (cancelled) return;
-          if (caught instanceof ApiError && caught.status === 404) setPhase('not-found');
-          else setError(messageFor(caught));
+          if (caught instanceof ApiError && caught.status === 404) {
+            setPhase('not-found');
+          } else {
+            setError(messageFor(caught));
+          }
         }
       })
       .catch((caught) => {
         if (cancelled) return;
-        if (caught instanceof ApiError && caught.status === 404) setPhase('not-found');
-        else {
+        if (caught instanceof ApiError && caught.status === 404) {
+          setPhase('not-found');
+        } else {
           setError(messageFor(caught));
           setPhase('error');
         }
@@ -139,6 +293,7 @@ export function IncidentPage() {
     };
   }, [token]);
 
+  // Live socket while joined
   useEffect(() => {
     if (!self) {
       incidentSocket.disconnect();
@@ -153,10 +308,13 @@ export function IncidentPage() {
         const next = acceptIncidentState(current, incoming);
         lastSeqRef.current = next.lastSeq;
         incidentSocket.setAfterSeq(next.lastSeq);
-        if (next !== current) clockOffsetRef.current = next.serverTime - Date.now();
+        if (next !== current) {
+          clockOffsetRef.current = next.serverTime - Date.now();
+        }
         return next;
       });
     });
+
     const offEvent = incidentSocket.onEvent((event) => {
       setState((current) => {
         if (!current) return current;
@@ -168,9 +326,12 @@ export function IncidentPage() {
         return next;
       });
     });
+
     const offStatus = incidentSocket.onStatus(setConnection);
+
     incidentSocket.setAfterSeq(lastSeqRef.current);
     incidentSocket.connect(config.apiUrl, token, sessionId, lastSeqRef.current);
+
     return () => {
       offState();
       offEvent();
@@ -181,23 +342,39 @@ export function IncidentPage() {
 
   async function join(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!isBugOn('double_join') && (joining || !token)) return;
-    if (isBugOn('double_join') && !token) return;
+
+    const trimmed = name.trim();
+    if (joiningRef.current || joining || !token) return;
+
+    if (!trimmed) {
+      setError('Please enter your name');
+      return;
+    }
+
+    joiningRef.current = true;
     setJoining(true);
     setError(null);
+
     const sessionId = getSessionId(token) ?? newSessionId();
+
     try {
-      const result = await joinIncident(token, { name, sessionId });
+      const result = await joinIncident(token, {
+        name: trimmed,
+        sessionId,
+      });
       setSessionId(token, sessionId);
-      setDisplayName(token, name.trim());
+      setDisplayName(token, trimmed);
       setState(result.state);
-      clockOffsetRef.current = result.state.serverTime - Date.now();
-      lastSeqRef.current = result.state.lastSeq;
+      syncFromState(result.state);
       setSelf(result.participant);
     } catch (caught) {
-      if (caught instanceof ApiError && caught.status === 404) setPhase('not-found');
-      else setError(messageFor(caught));
+      if (caught instanceof ApiError && caught.status === 404) {
+        setPhase('not-found');
+      } else {
+        setError(messageFor(caught));
+      }
     } finally {
+      joiningRef.current = false;
       setJoining(false);
     }
   }
@@ -207,6 +384,7 @@ export function IncidentPage() {
     if (!sessionId || pinSaving) return;
     setPinSaving(true);
     setError(null);
+
     try {
       await setIncidentLocation(token, { sessionId, lat, lng });
       setTool('idle');
@@ -222,25 +400,34 @@ export function IncidentPage() {
   }
 
   function armMarker(input: { markerType: MarkerType; label: string }) {
-    setPendingMarker({ id: crypto.randomUUID(), markerType: input.markerType, label: input.label });
+    setPendingMarker({
+      id: crypto.randomUUID(),
+      markerType: input.markerType,
+      label: input.label,
+    });
     setTool('marker');
   }
 
   function armArea(input: { label: string; supersedes: string | null }) {
-    setPendingArea({ id: crypto.randomUUID(), label: input.label, supersedes: input.supersedes });
+    setPendingArea({
+      id: crypto.randomUUID(),
+      label: input.label,
+      supersedes: input.supersedes,
+    });
     setDraftPoints([]);
     setTool('area');
   }
 
   function cancelTool() {
-    setTool('idle');
-    setPendingMarker(null);
-    setPendingArea(null);
-    setDraftPoints([]);
+    resetTools();
   }
 
   function centerOn(lat: number, lng: number) {
-    setPanRequest((previous) => ({ seq: (previous?.seq ?? 0) + 1, lat, lng }));
+    setPanRequest((previous) => ({
+      seq: (previous?.seq ?? 0) + 1,
+      lat,
+      lng,
+    }));
   }
 
   async function placeMarker(pending: PendingMarker, position: MapPosition) {
@@ -249,6 +436,7 @@ export function IncidentPage() {
     if (!sessionId) return;
     savingMarkerRef.current = true;
     setError(null);
+
     try {
       const response = await createMarker(token, {
         sessionId,
@@ -260,7 +448,12 @@ export function IncidentPage() {
         context: { droneId: null },
         supersedes: null,
       });
-      setState((current) => (current ? applyMarkerResult(current, response.marker, response.supersedes) : current));
+
+      setState((current) =>
+        current
+          ? applyMarkerResult(current, response.marker, response.supersedes)
+          : current,
+      );
       setPendingMarker(null);
       setTool('idle');
     } catch (caught) {
@@ -277,6 +470,7 @@ export function IncidentPage() {
     if (!sessionId) return;
     savingMarkerRef.current = true;
     setError(null);
+
     try {
       const response = await createMarker(token, {
         sessionId,
@@ -289,7 +483,12 @@ export function IncidentPage() {
         context: { droneId: null },
         supersedes: pendingArea.supersedes,
       });
-      setState((current) => (current ? applyMarkerResult(current, response.marker, response.supersedes) : current));
+
+      setState((current) =>
+        current
+          ? applyMarkerResult(current, response.marker, response.supersedes)
+          : current,
+      );
       setPendingArea(null);
       setDraftPoints([]);
       setTool('idle');
@@ -302,21 +501,23 @@ export function IncidentPage() {
 
   function handleMapClick(lat: number, lng: number) {
     const position = { lat, lng };
-    if (tool === 'pin') {
-      void placePin(lat, lng);
-      return;
-    }
-    if (tool === 'marker' && pendingMarker) {
-      void placeMarker(pendingMarker, position);
-      return;
-    }
-    if (tool === 'area') {
-      setDraftPoints((points) => [...points, position]);
-      return;
-    }
-    if (tool === 'context') {
-      setContextPosition(position);
-      setTool('idle');
+
+    switch (tool) {
+      case 'pin':
+        void placePin(lat, lng);
+        return;
+      case 'marker':
+        if (pendingMarker) void placeMarker(pendingMarker, position);
+        return;
+      case 'area':
+        setDraftPoints((points) => [...points, position]);
+        return;
+      case 'context':
+        setContextPosition(position);
+        setTool('idle');
+        return;
+      default:
+        return;
     }
   }
 
@@ -330,9 +531,12 @@ export function IncidentPage() {
     const sessionId = getSessionId(token);
     if (!sessionId) return false;
     setError(null);
+
     try {
       const response = await createMessage(token, { sessionId, ...input });
-      setState((current) => (current ? applyMessageResult(current, response.message) : current));
+      setState((current) =>
+        current ? applyMessageResult(current, response.message) : current,
+      );
       return true;
     } catch (caught) {
       setError(messageFor(caught));
@@ -345,6 +549,7 @@ export function IncidentPage() {
     setLeaving(true);
     setError(null);
     const sessionId = getSessionId(token);
+
     try {
       if (sessionId) await leaveIncident(token, sessionId);
       incidentSocket.disconnect();
@@ -352,16 +557,13 @@ export function IncidentPage() {
       setSelf(null);
       setConnection('disconnected');
       setCopied(false);
-      setTool('idle');
-      setPendingMarker(null);
-      setPendingArea(null);
-      setDraftPoints([]);
+      resetTools();
       setContextPosition(null);
       setName('');
+
       const loaded = await getIncident(token);
       setState(loaded);
-      clockOffsetRef.current = loaded.serverTime - Date.now();
-      lastSeqRef.current = loaded.lastSeq;
+      syncFromState(loaded);
     } catch (caught) {
       setError(messageFor(caught));
     } finally {
@@ -371,11 +573,14 @@ export function IncidentPage() {
 
   async function copyLink() {
     const shareUrl = `${window.location.origin}/incident/${token}`;
+
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(shareUrl);
       } else {
-        const input = document.querySelector<HTMLInputElement>(`[data-testid="${TESTIDS.shareLink}"]`);
+        const input = document.querySelector<HTMLInputElement>(
+          `[data-testid="${TESTIDS.shareLink}"]`,
+        );
         input?.select();
         document.execCommand('copy');
       }
@@ -385,11 +590,17 @@ export function IncidentPage() {
     }
   }
 
+  /* ---------------------------- Render ---------------------------- */
+
   if (phase === 'loading') {
     return (
-      <main className="incident-shell" data-view="loading" data-testid={TESTIDS.incidentView}>
+      <main
+        className="incident-shell"
+        data-view="loading"
+        data-testid={TESTIDS.incidentView}
+      >
         <div className="incident-card" data-testid={TESTIDS.incidentLoading}>
-          Loading incident?
+          Loading incident…
         </div>
       </main>
     );
@@ -397,11 +608,23 @@ export function IncidentPage() {
 
   if (phase === 'not-found') {
     return (
-      <main className="incident-shell" data-view="not-found" data-testid={TESTIDS.incidentView}>
-        <div className="incident-card incident-message-card" data-testid={TESTIDS.incidentNotFound}>
+      <main
+        className="incident-shell"
+        data-view="not-found"
+        data-testid={TESTIDS.incidentView}
+      >
+        <div
+          className="incident-card incident-message-card"
+          data-testid={TESTIDS.incidentNotFound}
+        >
           <h1>Incident not found</h1>
-          <p className="muted">This link is invalid, or the incident is no longer available.</p>
-          <a className="btn incident-primary incident-link-button" href="/">
+          <p className="muted">
+            This link is invalid, or the incident is no longer available.
+          </p>
+          <a
+            className="btn incident-primary incident-link-button"
+            href="/"
+          >
             Start a new incident
           </a>
         </div>
@@ -411,13 +634,21 @@ export function IncidentPage() {
 
   if (phase === 'error') {
     return (
-      <main className="incident-shell" data-view="error" data-testid={TESTIDS.incidentView}>
+      <main
+        className="incident-shell"
+        data-view="error"
+        data-testid={TESTIDS.incidentView}
+      >
         <div className="incident-card incident-message-card">
           <h1>Could not load incident</h1>
           <p className="incident-error" role="alert">
             {error}
           </p>
-          <button className="btn btn-primary incident-primary" type="button" onClick={() => window.location.reload()}>
+          <button
+            className="btn btn-primary incident-primary"
+            type="button"
+            onClick={() => window.location.reload()}
+          >
             Try again
           </button>
         </div>
@@ -431,6 +662,20 @@ export function IncidentPage() {
   const serverNow = clockNow + clockOffsetRef.current;
   const elapsed = formatElapsed(serverNow - state.incident.createdAt);
 
+  // Ended incidents are always read-only, for owner, participant or visitor
+  if (state.incident.status === 'ended') {
+    return (
+      <EndedIncidentView
+        state={state}
+        self={self}
+        serverNow={serverNow}
+        leaving={leaving}
+        error={error}
+        onLeave={leave}
+      />
+    );
+  }
+
   if (!self) {
     return (
       <main
@@ -443,7 +688,9 @@ export function IncidentPage() {
         <header className="incident-hero">
           <p className="incident-eyebrow">Live incident</p>
           <h1 data-testid={TESTIDS.incidentTitle}>{state.incident.name}</h1>
-          <p className="muted">Enter your name to join. No account or install.</p>
+          <p className="muted">
+            Enter your name to join. No account or install.
+          </p>
         </header>
 
         <form
@@ -465,178 +712,27 @@ export function IncidentPage() {
               required
             />
           </div>
+
           {error ? (
             <p className="incident-error" role="alert">
               {error}
             </p>
           ) : null}
+
           <button
             className="btn btn-primary incident-primary"
             type="submit"
             data-testid={TESTIDS.joinButton}
-            disabled={isBugOn('double_join') ? false : joining}
+            disabled={joining}
           >
-            {joining ? 'Joining incident?' : 'Join incident'}
+            {joining ? 'Joining incident…' : 'Join incident'}
           </button>
         </form>
       </main>
     );
   }
 
-  // History display for ended incidents
-  if (state.incident.status === 'ended' && !state.participants.some((p) => p.id === self?.id)) {
-    return (
-      <main
-        className="incident-shell"
-        data-view="ended-history"
-        data-testid={TESTIDS.incidentView}
-        data-incident-id={state.incident.id}
-        data-incident-status={state.incident.status}
-      >
-        <header className="incident-hero">
-          <p className="incident-eyebrow">Ended incident</p>
-          <h1 data-testid={TESTIDS.incidentTitle}>{state.incident.name}</h1>
-          <p className="muted">This incident has ended. Read-only record.</p>
-        </header>
-
-        <section className="incident-card" aria-labelledby="history-participants-heading">
-          <div className="incident-card-head">
-            <h2 id="history-participants-heading">Participants</h2>
-          </div>
-          <div className="incident-card-body">
-            <span className="muted">{state.participants.length} participants</span>
-            <ul>
-              {state.participants.map((participant) => (
-                <li key={participant.id}>
-                  {participant.name} ({participant.role}){' '}
-                  <span className="muted">
-                    joined {formatElapsed(serverNow - participant.joinedAt)} ago
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </section>
-
-        <section className="incident-card" aria-labelledby="history-timing-heading">
-          <div className="incident-card-head">
-            <h2 id="history-timing-heading">Timeline</h2>
-          </div>
-          <div className="incident-card-body">
-            <p>
-              Started:{' '}
-              <strong data-testid="history-started-at">
-                {new Date(state.incident.createdAt).toLocaleString()}
-              </strong>
-            </p>
-            {state.incident.endedAt && (
-              <p>
-                Ended:{' '}
-                <strong data-testid="history-ended-at">
-                  {new Date(state.incident.endedAt).toLocaleString()}
-                </strong>
-              </p>
-            )}
-            <p>
-              <strong data-testid="history-item-count">
-                {state.itemCount ?? 0} items shared
-              </strong>
-            </p>
-          </div>
-        </section>
-
-        <footer className="incident-actions">
-          <button
-            className="btn btn-ghost"
-            type="button"
-            data-testid={TESTIDS.leaveIncidentButton}
-            onClick={leave}
-            disabled={true}
-          >
-            Leave incident
-          </button>
-        </footer>
-      </main>
-    );
-  }
-
-  // History for owner only when ended
-  if (state.incident.status === 'ended' && self?.role === 'owner') {
-    return (
-      <main
-        className="incident-shell"
-        data-view="ended-owner"
-        data-testid={TESTIDS.incidentView}
-        data-incident-id={state.incident.id}
-        data-incident-status={state.incident.status}
-      >
-        <header className="incident-hero">
-          <p className="incident-eyebrow">Ended incident</p>
-          <h1 data-testid={TESTIDS.incidentTitle}>{state.incident.name}</h1>
-          <p className="muted">Incident ended. Owner controls.</p>
-        </header>
-
-        <section className="incident-card" aria-labelledby="owner-participants-heading">
-          <div className="incident-card-head">
-            <h2 id="owner-participants-heading">Participants</h2>
-          </div>
-          <div className="incident-card-body">
-            <span className="muted">{state.participants.length} participants</span>
-            <ul>
-              {state.participants.map((participant) => (
-                <li key={participant.id}>
-                  {participant.name} ({participant.role}){' '}
-                  <span className="muted">
-                    joined {formatElapsed(serverNow - participant.joinedAt)} ago
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </section>
-
-        <section className="incident-card" aria-labelledby="owner-timing-heading">
-          <div className="incident-card-head">
-            <h2 id="owner-timing-heading">Timeline</h2>
-          </div>
-          <div className="incident-card-body">
-            <p>
-              Started:{' '}
-              <strong data-testid="history-started-at">
-                {new Date(state.incident.createdAt).toLocaleString()}
-              </strong>
-            </p>
-            {state.incident.endedAt && (
-              <p>
-                Ended:{' '}
-                <strong data-testid="history-ended-at">
-                  {new Date(state.incident.endedAt).toLocaleString()}
-                </strong>
-              </p>
-            )}
-            <p>
-              <strong data-testid="history-item-count">
-                {state.itemCount ?? 0} items shared
-              </strong>
-            </p>
-          </div>
-        </section>
-
-        <footer className="incident-actions">
-          <button
-            className="btn btn-ghost"
-            type="button"
-            data-testid={TESTIDS.leaveIncidentButton}
-            onClick={leave}
-          >
-            Leave incident
-          </button>
-        </footer>
-      </main>
-    );
-  }
-
-  const ownerOnly = self.role !== 'owner';
+  const isOwner = self.role === 'owner';
 
   return (
     <main
@@ -655,7 +751,7 @@ export function IncidentPage() {
           <h1 data-testid={TESTIDS.incidentTitle}>{state.incident.name}</h1>
           <div className="incident-status-row">
             <span
-              className="pill incident-status status-active"
+              className={`pill incident-status status-${state.incident.status}`}
               data-testid={TESTIDS.incidentStatus}
               data-incident-status={state.incident.status}
             >
@@ -663,13 +759,16 @@ export function IncidentPage() {
             </span>
             <span className="incident-elapsed">
               Running{' '}
-              <strong data-testid={TESTIDS.incidentElapsed} aria-label={`Running for ${elapsed}`}>
+              <strong
+                data-testid={TESTIDS.incidentElapsed}
+                aria-label={`Running for ${elapsed}`}
+              >
                 {elapsed}
               </strong>
             </span>
           </div>
           <p className="muted">
-            You are {self.role === 'owner' ? 'the owner' : 'a participant'} as {self.name}
+            You are {isOwner ? 'the owner' : 'a participant'} as {self.name}
           </p>
         </div>
         <span
@@ -683,7 +782,7 @@ export function IncidentPage() {
       <section className="incident-card" aria-labelledby="location-heading">
         <div className="incident-card-head">
           <h2 id="location-heading">Incident map</h2>
-          {pinSaving ? <span className="muted">Saving?</span> : null}
+          {pinSaving ? <span className="muted">Saving…</span> : null}
         </div>
         <IncidentMap
           location={state.location}
@@ -699,7 +798,7 @@ export function IncidentPage() {
       <MarkersPanel
         markers={state.markers}
         selfId={self.id}
-        canPlacePin={self.role === 'owner'}
+        canPlacePin={isOwner}
         tool={tool}
         draftCount={draftPoints.length}
         onArmPin={armPin}
@@ -734,32 +833,7 @@ export function IncidentPage() {
         <ParticipantList participants={state.participants} selfId={self.id} />
       </section>
 
-      {state.incident.status === 'ended' && (
-        <section className="incident-card" aria-labelledby="owner-invite-heading">
-          <div className="incident-card-head">
-            <h2 id="owner-invite-heading">Incident summary</h2>
-          </div>
-          <div className="incident-card-body" data-testid={TESTIDS.incidentWhatHappened}>
-            <p>
-              <strong data-testid="history-item-count">
-                {state.itemCount ?? 0} items shared
-              </strong>
-            </p>
-            <p>
-              <strong data-testid="history-started-at">
-                Started {formatElapsed(serverNow - state.incident.createdAt)} ago
-              </strong>
-            </p>
-            {state.incident.endedAt && (
-              <p>
-                Ended {formatElapsed(serverNow - state.incident.endedAt)} ago
-              </p>
-            )}
-          </div>
-        </section>
-      )}
-
-      {self.role === 'owner' ? (
+      {isOwner ? (
         <section className="incident-card" aria-labelledby="invite-heading">
           <div className="incident-card-head">
             <h2 id="invite-heading">Invite link</h2>
@@ -806,10 +880,9 @@ export function IncidentPage() {
           onClick={leave}
           disabled={leaving}
         >
-          {leaving ? 'Leaving?' : 'Leave incident'}
+          {leaving ? 'Leaving…' : 'Leave incident'}
         </button>
       </footer>
     </main>
   );
 }
-
