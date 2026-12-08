@@ -3,3 +3,5 @@ dist
 .env
 *.log
 .DS_Store
+assignment-brief.md
+requirements.md
