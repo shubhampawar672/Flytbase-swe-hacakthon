@@ -1,15 +1,36 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useParams } from 'react-router-dom';
-import type { IncidentState, ParticipantView } from '@cockpit/protocol';
+import type {
+  IncidentContext,
+  IncidentState,
+  MapPosition,
+  MarkerType,
+  ParticipantView,
+} from '@cockpit/protocol';
 import { INCIDENT_CONFIG } from '@cockpit/protocol';
 import { ApiError } from '../api/client';
-import { getIncident, joinIncident, leaveIncident, setIncidentLocation } from '../api/incidents';
+import {
+  createMarker,
+  createMessage,
+  getIncident,
+  joinIncident,
+  leaveIncident,
+  setIncidentLocation,
+} from '../api/incidents';
+import { ChatPanel } from '../components/ChatPanel';
 import { DroneMapPanel } from '../components/DroneMapPanel';
 import { DronePanel } from '../components/DronePanel';
-import { IncidentMap } from '../components/IncidentMap';
+import { IncidentMap, type MapTool, type PanRequest } from '../components/IncidentMap';
+import { MarkersPanel } from '../components/MarkersPanel';
 import { ParticipantList } from '../components/ParticipantList';
 import { config } from '../config';
-import { acceptIncidentState, applyIncidentEvent, formatElapsed } from '../incidents/state';
+import {
+  acceptIncidentState,
+  applyIncidentEvent,
+  applyMarkerResult,
+  applyMessageResult,
+  formatElapsed,
+} from '../incidents/state';
 import {
   clearIncidentSession,
   getDisplayName,
@@ -23,6 +44,18 @@ import type { SocketStatus } from '../socket/socket-client';
 import { TESTIDS } from '../testids';
 
 type PagePhase = 'loading' | 'not-found' | 'error' | 'ready';
+
+interface PendingMarker {
+  id: string;
+  markerType: MarkerType;
+  label: string;
+}
+
+interface PendingArea {
+  id: string;
+  label: string;
+  supersedes: string | null;
+}
 
 function messageFor(error: unknown): string {
   return error instanceof Error ? error.message : 'Something went wrong';
@@ -39,10 +72,17 @@ export function IncidentPage() {
   const [error, setError] = useState<string | null>(null);
   const [connection, setConnection] = useState<SocketStatus>('disconnected');
   const [copied, setCopied] = useState(false);
-  const [placingPin, setPlacingPin] = useState(false);
+  const [pinSaving, setPinSaving] = useState(false);
+  const [tool, setTool] = useState<MapTool>('idle');
+  const [pendingMarker, setPendingMarker] = useState<PendingMarker | null>(null);
+  const [pendingArea, setPendingArea] = useState<PendingArea | null>(null);
+  const [draftPoints, setDraftPoints] = useState<MapPosition[]>([]);
+  const [contextPosition, setContextPosition] = useState<MapPosition | null>(null);
+  const [panRequest, setPanRequest] = useState<PanRequest | null>(null);
   const [clockNow, setClockNow] = useState(() => Date.now());
   const clockOffsetRef = useRef(0);
   const lastSeqRef = useRef(0);
+  const savingMarkerRef = useRef(false);
 
   useEffect(() => {
     const timer = window.setInterval(() => setClockNow(Date.now()), INCIDENT_CONFIG.elapsedTickMs);
@@ -57,9 +97,17 @@ export function IncidentPage() {
     setError(null);
     setCopied(false);
     setConnection('disconnected');
+    setTool('idle');
+    setPendingMarker(null);
+    setPendingArea(null);
+    setDraftPoints([]);
+    setContextPosition(null);
+    setPanRequest(null);
+    setPinSaving(false);
+    savingMarkerRef.current = false;
     incidentSocket.disconnect();
 
-    getIncident(token)
+    getIncident(token, getSessionId(token) ?? undefined)
       .then(async (loaded) => {
         if (cancelled) return;
         setState(loaded);
@@ -161,15 +209,139 @@ export function IncidentPage() {
 
   async function placePin(lat: number, lng: number) {
     const sessionId = getSessionId(token);
-    if (!sessionId || placingPin) return;
-    setPlacingPin(true);
+    if (!sessionId || pinSaving) return;
+    setPinSaving(true);
     setError(null);
     try {
       await setIncidentLocation(token, { sessionId, lat, lng });
+      setTool('idle');
     } catch (caught) {
       setError(messageFor(caught));
     } finally {
-      setPlacingPin(false);
+      setPinSaving(false);
+    }
+  }
+
+  function armPin() {
+    setTool('pin');
+  }
+
+  function armMarker(input: { markerType: MarkerType; label: string }) {
+    setPendingMarker({ id: crypto.randomUUID(), markerType: input.markerType, label: input.label });
+    setTool('marker');
+  }
+
+  function armArea(input: { label: string; supersedes: string | null }) {
+    setPendingArea({ id: crypto.randomUUID(), label: input.label, supersedes: input.supersedes });
+    setDraftPoints([]);
+    setTool('area');
+  }
+
+  function cancelTool() {
+    setTool('idle');
+    setPendingMarker(null);
+    setPendingArea(null);
+    setDraftPoints([]);
+  }
+
+  function centerOn(lat: number, lng: number) {
+    setPanRequest((previous) => ({ seq: (previous?.seq ?? 0) + 1, lat, lng }));
+  }
+
+  async function placeMarker(pending: PendingMarker, position: MapPosition) {
+    if (savingMarkerRef.current) return;
+    const sessionId = getSessionId(token);
+    if (!sessionId) return;
+    savingMarkerRef.current = true;
+    setError(null);
+    try {
+      const response = await createMarker(token, {
+        sessionId,
+        id: pending.id,
+        kind: 'point',
+        markerType: pending.markerType,
+        label: pending.label,
+        position,
+        context: { droneId: null },
+        supersedes: null,
+      });
+      setState((current) => (current ? applyMarkerResult(current, response.marker, response.supersedes) : current));
+      setPendingMarker(null);
+      setTool('idle');
+    } catch (caught) {
+      setError(messageFor(caught));
+    } finally {
+      savingMarkerRef.current = false;
+    }
+  }
+
+  async function finishArea() {
+    if (!pendingArea || draftPoints.length < INCIDENT_CONFIG.areaMinPoints) return;
+    if (savingMarkerRef.current) return;
+    const sessionId = getSessionId(token);
+    if (!sessionId) return;
+    savingMarkerRef.current = true;
+    setError(null);
+    try {
+      const response = await createMarker(token, {
+        sessionId,
+        id: pendingArea.id,
+        kind: 'area',
+        markerType: null,
+        label: pendingArea.label,
+        position: null,
+        polygon: draftPoints,
+        context: { droneId: null },
+        supersedes: pendingArea.supersedes,
+      });
+      setState((current) => (current ? applyMarkerResult(current, response.marker, response.supersedes) : current));
+      setPendingArea(null);
+      setDraftPoints([]);
+      setTool('idle');
+    } catch (caught) {
+      setError(messageFor(caught));
+    } finally {
+      savingMarkerRef.current = false;
+    }
+  }
+
+  function handleMapClick(lat: number, lng: number) {
+    const position = { lat, lng };
+    if (tool === 'pin') {
+      void placePin(lat, lng);
+      return;
+    }
+    if (tool === 'marker' && pendingMarker) {
+      void placeMarker(pendingMarker, position);
+      return;
+    }
+    if (tool === 'area') {
+      setDraftPoints((points) => [...points, position]);
+      return;
+    }
+    if (tool === 'context') {
+      setContextPosition(position);
+      setTool('idle');
+    }
+  }
+
+  async function sendMessage(input: {
+    id: string;
+    toParticipantId: string | null;
+    body: string;
+    photoUrl: string | null;
+    context: IncidentContext;
+  }): Promise<boolean> {
+    const sessionId = getSessionId(token);
+    if (!sessionId) return false;
+    setError(null);
+    try {
+      const response = await createMessage(token, { sessionId, ...input });
+      setState((current) => (current ? applyMessageResult(current, response.message) : current));
+      return true;
+    } catch (caught) {
+      setError(messageFor(caught));
+      return false;
     }
   }
 
@@ -185,6 +357,11 @@ export function IncidentPage() {
       setSelf(null);
       setConnection('disconnected');
       setCopied(false);
+      setTool('idle');
+      setPendingMarker(null);
+      setPendingArea(null);
+      setDraftPoints([]);
+      setContextPosition(null);
       setName('');
       const loaded = await getIncident(token);
       setState(loaded);
@@ -355,15 +532,46 @@ export function IncidentPage() {
 
       <section className="incident-card" aria-labelledby="location-heading">
         <div className="incident-card-head">
-          <h2 id="location-heading">Incident location</h2>
-          {placingPin ? <span className="muted">Saving…</span> : null}
+          <h2 id="location-heading">Incident map</h2>
+          {pinSaving ? <span className="muted">Saving…</span> : null}
         </div>
         <IncidentMap
           location={state.location}
-          canPlace={self.role === 'owner'}
-          onPlace={placePin}
+          markers={state.markers}
+          tool={tool}
+          draftPoints={draftPoints}
+          panRequest={panRequest}
+          onMapClick={handleMapClick}
+          onCenter={centerOn}
         />
       </section>
+
+      <MarkersPanel
+        markers={state.markers}
+        selfId={self.id}
+        canPlacePin={self.role === 'owner'}
+        tool={tool}
+        draftCount={draftPoints.length}
+        onArmPin={armPin}
+        onArmMarker={armMarker}
+        onArmArea={armArea}
+        onFinishArea={finishArea}
+        onCancel={cancelTool}
+        onCenter={centerOn}
+      />
+
+      <ChatPanel
+        participants={state.participants}
+        selfId={self.id}
+        messages={state.messages}
+        contextPosition={contextPosition}
+        tool={tool}
+        onArmContext={() => setTool('context')}
+        onClearContext={() => setContextPosition(null)}
+        onCancel={cancelTool}
+        onSend={sendMessage}
+        onCenter={centerOn}
+      />
 
       <DroneMapPanel />
       <DronePanel />

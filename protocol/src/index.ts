@@ -260,6 +260,11 @@ export const INCIDENT_CONFIG = {
   mapDefaultLatitude: 20,
   mapDefaultHeightM: 20000000,
   mapFlyHeightM: 1200,
+  markerLabelMaxLength: 120,
+  messageBodyMaxLength: 1000,
+  photoUrlMaxLength: 500,
+  clientIdMaxLength: 128,
+  areaMinPoints: 3,
 } as const;
 
 export const INCIDENT_SOCKET_EVENTS = {
@@ -294,10 +299,67 @@ export interface IncidentLocation {
   updatedBy: string;
 }
 
+export interface MapPosition {
+  lat: number;
+  lng: number;
+}
+
+/** The place a shared item refers to, plus the drone it relates to if any. */
+export interface IncidentContext {
+  position: MapPosition | null;
+  droneId: string | null;
+}
+
+export type MarkerKind = 'point' | 'area';
+
+export type MarkerType = 'poi' | 'hazard' | 'staging' | 'person';
+
+export const MARKER_TYPES: MarkerType[] = ['poi', 'hazard', 'staging', 'person'];
+
+export type MarkerStatus = 'current' | 'superseded';
+
+export interface IncidentMarker {
+  id: string;
+  incidentId: string;
+  kind: MarkerKind;
+  /** Point markers only; null for areas. */
+  markerType: MarkerType | null;
+  label: string;
+  /** Point markers only. */
+  position: MapPosition | null;
+  /** Area markers only; at least `INCIDENT_CONFIG.areaMinPoints` vertices. */
+  polygon: MapPosition[] | null;
+  context: IncidentContext;
+  status: MarkerStatus;
+  version: number;
+  supersedesId?: string;
+  createdBy: string;
+  createdByName: string;
+  createdAt: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  incidentId: string;
+  fromParticipantId: string;
+  fromName: string;
+  /** null = everyone. */
+  toParticipantId: string | null;
+  toName?: string;
+  body: string;
+  photoUrl?: string;
+  context: IncidentContext;
+  sentAt: number;
+  /** When at least one intended recipient was connected at send time; null = sent only. */
+  deliveredAt: number | null;
+}
+
 export interface IncidentState {
   incident: IncidentInfo;
   participants: ParticipantView[];
   location: IncidentLocation | null;
+  markers: IncidentMarker[];
+  messages: ChatMessage[];
   lastSeq: number;
   serverTime: number;
 }
@@ -354,4 +416,37 @@ export interface SetIncidentLocationRequest {
 
 export interface SetIncidentLocationResponse {
   location: IncidentLocation;
+}
+
+export interface CreateMarkerRequest {
+  sessionId: string;
+  /** Client-generated id; retries and double-clicks reuse it. */
+  id: string;
+  kind: MarkerKind;
+  markerType?: MarkerType | null;
+  label: string;
+  position?: MapPosition | null;
+  polygon?: MapPosition[] | null;
+  context?: { droneId?: string | null } | null;
+  /** For replacing an area: the id of the previous version. */
+  supersedes?: string | null;
+}
+
+export interface CreateMarkerResponse {
+  marker: IncidentMarker;
+  supersedes: string[];
+}
+
+export interface CreateMessageRequest {
+  sessionId: string;
+  /** Client-generated id; retries and double-clicks reuse it. */
+  id: string;
+  toParticipantId?: string | null;
+  body?: string;
+  photoUrl?: string | null;
+  context?: { position?: MapPosition | null; droneId?: string | null } | null;
+}
+
+export interface CreateMessageResponse {
+  message: ChatMessage;
 }

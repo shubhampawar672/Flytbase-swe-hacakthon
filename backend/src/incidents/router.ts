@@ -6,6 +6,8 @@ import {
   IncidentNotFoundError,
   IncidentValidationError,
   type IncidentStore,
+  type MarkerInput,
+  type MessageInput,
 } from './store.js';
 
 export interface IncidentBroadcaster {
@@ -93,8 +95,36 @@ export function incidentRouter(store: IncidentStore, broadcaster: IncidentBroadc
     }
   });
 
+  r.post('/:token/markers', (req, res) => {
+    try {
+      const body = (req.body ?? {}) as { sessionId?: unknown } & Record<string, unknown>;
+      const sessionId = sessionIdFrom(body.sessionId);
+      if (!sessionId) return void res.status(400).json({ error: 'sessionId is required' });
+      const result = store.createMarker(req.params.token, sessionId, body as unknown as MarkerInput);
+      if (result.event) broadcaster.broadcast(result.incidentId, [result.event]);
+      res.status(result.created ? 201 : 200).json({ marker: result.marker, supersedes: result.supersedes });
+    } catch (error) {
+      fail(res, error);
+    }
+  });
+
+  r.post('/:token/messages', (req, res) => {
+    try {
+      const body = (req.body ?? {}) as { sessionId?: unknown } & Record<string, unknown>;
+      const sessionId = sessionIdFrom(body.sessionId);
+      if (!sessionId) return void res.status(400).json({ error: 'sessionId is required' });
+      const result = store.createMessage(req.params.token, sessionId, body as unknown as MessageInput);
+      if (result.event) broadcaster.broadcast(result.incidentId, [result.event]);
+      res.status(result.created ? 201 : 200).json({ message: result.message });
+    } catch (error) {
+      fail(res, error);
+    }
+  });
+
   r.get('/:token', (req, res) => {
-    const state = store.stateForToken(req.params.token);
+    const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : '';
+    const participantId = sessionId ? store.participantIdForToken(req.params.token, sessionId) : null;
+    const state = store.stateForToken(req.params.token, participantId);
     if (!state) return void res.status(404).json({ error: 'incident not found' });
     res.json(state);
   });

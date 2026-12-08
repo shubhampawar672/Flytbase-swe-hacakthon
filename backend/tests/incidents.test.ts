@@ -68,6 +68,45 @@ function connectIncident(
   });
 }
 
+function expectNoEvent(
+  socket: Socket,
+  predicate: (event: IncidentEvent) => boolean,
+  ms = 350,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      socket.off(INCIDENT_SOCKET_EVENTS.EVENT, onEvent);
+      resolve();
+    }, ms);
+    const onEvent = (event: IncidentEvent) => {
+      if (!predicate(event)) return;
+      clearTimeout(timer);
+      socket.off(INCIDENT_SOCKET_EVENTS.EVENT, onEvent);
+      reject(new Error('unexpected event was delivered'));
+    };
+    socket.on(INCIDENT_SOCKET_EVENTS.EVENT, onEvent);
+  });
+}
+
+async function createAndJoin(name: string) {
+  const created = await request(app.app).post('/api/incidents').send({
+    name,
+    ownerName: 'Owner',
+    sessionId: `owner-${name}`,
+  });
+  const token = created.body.token as string;
+  const joined = await request(app.app).post(`/api/incidents/${token}/join`).send({
+    name: 'B Participant',
+    sessionId: `b-${name}`,
+  });
+  return { token, created, joined };
+}
+
+function chatMessage(event: IncidentEvent): { id: string; toParticipantId: string | null } | null {
+  if (event.type !== 'chat_message') return null;
+  return event.payload.message as { id: string; toParticipantId: string | null };
+}
+
 describe('incidents api', () => {
   it('creates an incident with a token, owner participant and start events', async () => {
     const res = await request(app.app).post('/api/incidents').send({
@@ -309,5 +348,246 @@ describe('incidents api', () => {
     });
     expect(bad.status).toBe(400);
     expect(bad.body.error).toContain('required');
+  });
+
+  it('creates markers idempotently by client id and supersedes areas for the author only', async () => {
+    const { token, joined } = await createAndJoin('markers');
+    const sessionId = 'owner-markers';
+
+    const point = {
+      sessionId,
+      id: 'marker-1',
+      kind: 'point',
+      markerType: 'hazard',
+      label: 'Gas venting',
+      position: { lat: 51.5, lng: -0.12 },
+      context: { droneId: 'drone-1' },
+    };
+    const first = await request(app.app).post(`/api/incidents/${token}/markers`).send(point);
+    expect(first.status).toBe(201);
+    expect(first.body.marker.id).toBe('marker-1');
+    expect(first.body.marker.context).toEqual({ position: { lat: 51.5, lng: -0.12 }, droneId: 'drone-1' });
+
+    const duplicate = await request(app.app).post(`/api/incidents/${token}/markers`).send(point);
+    expect(duplicate.status).toBe(200);
+    expect(duplicate.body.marker.id).toBe('marker-1');
+
+    const markerEvents = (app.incidents.eventsForToken(token) ?? []).filter(
+      (event) => event.type === 'marker_upserted',
+    );
+    expect(markerEvents).toHaveLength(1);
+
+    const area = {
+      sessionId,
+      id: 'area-1',
+      kind: 'area',
+      label: 'No-go zone',
+      polygon: [
+        { lat: 51.5, lng: -0.12 },
+        { lat: 51.51, lng: -0.12 },
+        { lat: 51.51, lng: -0.11 },
+      ],
+    };
+    const areaFirst = await request(app.app).post(`/api/incidents/${token}/markers`).send(area);
+    expect(areaFirst.status).toBe(201);
+    expect(areaFirst.body.marker.kind).toBe('area');
+    expect(areaFirst.body.marker.context.position.lat).toBeCloseTo(51.5067, 3);
+    expect(areaFirst.body.marker.context.position.lng).toBeCloseTo(-0.1167, 3);
+
+    const replacement = await request(app.app).post(`/api/incidents/${token}/markers`).send({
+      ...area,
+      id: 'area-2',
+      polygon: [
+        { lat: 51.5, lng: -0.13 },
+        { lat: 51.52, lng: -0.13 },
+        { lat: 51.52, lng: -0.1 },
+        { lat: 51.5, lng: -0.1 },
+      ],
+      supersedes: 'area-1',
+    });
+    expect(replacement.status).toBe(201);
+    expect(replacement.body.supersedes).toEqual(['area-1']);
+    expect(replacement.body.marker.version).toBe(2);
+
+    const state = await request(app.app).get(`/api/incidents/${token}`);
+    const area1 = state.body.markers.find((marker: { id: string }) => marker.id === 'area-1');
+    const area2 = state.body.markers.find((marker: { id: string }) => marker.id === 'area-2');
+    expect(area1.status).toBe('superseded');
+    expect(area2.status).toBe('current');
+
+    const notAuthor = await request(app.app).post(`/api/incidents/${token}/markers`).send({
+      ...area,
+      sessionId: 'b-markers',
+      id: 'area-3',
+      supersedes: 'area-2',
+    });
+    expect(notAuthor.status).toBe(403);
+
+    const tooSmall = await request(app.app).post(`/api/incidents/${token}/markers`).send({
+      sessionId,
+      id: 'area-bad',
+      kind: 'area',
+      label: 'Too small',
+      polygon: [
+        { lat: 1, lng: 1 },
+        { lat: 2, lng: 2 },
+      ],
+    });
+    expect(tooSmall.status).toBe(400);
+    expect(joined.status).toBe(200);
+  });
+
+  it('delivers direct messages only to the sender and recipient, never to a third socket', async () => {
+    const { token, created, joined } = await createAndJoin('dm');
+    const ownerSession = 'owner-dm';
+    const bSession = 'b-dm';
+    const cSession = 'c-dm';
+
+    const joinedC = await request(app.app).post(`/api/incidents/${token}/join`).send({
+      name: 'C Participant',
+      sessionId: cSession,
+    });
+
+    const aSocket = await connectIncident(token, ownerSession, created.body.state.lastSeq);
+    const bSocket = await connectIncident(token, bSession, joined.body.state.lastSeq);
+    const cSocket = await connectIncident(token, cSession, joinedC.body.state.lastSeq);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    const broadcastForB = waitForEvent(bSocket, (event) => chatMessage(event)?.id === 'msg-all');
+    const broadcastForC = waitForEvent(cSocket, (event) => chatMessage(event)?.id === 'msg-all');
+    const broadcast = await request(app.app).post(`/api/incidents/${token}/messages`).send({
+      sessionId: ownerSession,
+      id: 'msg-all',
+      toParticipantId: null,
+      body: 'Everyone pull back',
+    });
+    expect(broadcast.status).toBe(201);
+    expect(broadcast.body.message.toParticipantId).toBeNull();
+    expect(broadcast.body.message.deliveredAt).toEqual(expect.any(Number));
+    await broadcastForB;
+    await broadcastForC;
+
+    const noDirectForC = expectNoEvent(cSocket, (event) => chatMessage(event)?.id === 'msg-dm');
+    const directForB = waitForEvent(bSocket, (event) => chatMessage(event)?.id === 'msg-dm');
+    const directForA = waitForEvent(aSocket, (event) => chatMessage(event)?.id === 'msg-dm');
+    const direct = await request(app.app).post(`/api/incidents/${token}/messages`).send({
+      sessionId: ownerSession,
+      id: 'msg-dm',
+      toParticipantId: joined.body.participant.id,
+      body: 'Move closer',
+    });
+    expect(direct.status).toBe(201);
+    expect(direct.body.message.toParticipantId).toBe(joined.body.participant.id);
+    expect(direct.body.message.deliveredAt).toEqual(expect.any(Number));
+    await directForB;
+    await directForA;
+    await noDirectForC;
+
+    const bState = await request(app.app).get(
+      `/api/incidents/${token}?sessionId=${encodeURIComponent(bSession)}`,
+    );
+    expect(bState.body.messages.map((message: { id: string }) => message.id).sort()).toEqual([
+      'msg-all',
+      'msg-dm',
+    ]);
+
+    const cState = await request(app.app).get(
+      `/api/incidents/${token}?sessionId=${encodeURIComponent(cSession)}`,
+    );
+    expect(cState.body.messages.map((message: { id: string }) => message.id)).toEqual(['msg-all']);
+
+    const anonymous = await request(app.app).get(`/api/incidents/${token}`);
+    expect(anonymous.body.messages.map((message: { id: string }) => message.id)).toEqual(['msg-all']);
+
+    aSocket.close();
+    bSocket.close();
+    cSocket.close();
+  });
+
+  it('marks messages sent when the recipient is offline and replays a direct message only to its recipient', async () => {
+    const { token, created, joined } = await createAndJoin('replay');
+    const ownerSession = 'owner-replay';
+    const bSession = 'b-replay';
+    const cSession = 'c-replay';
+    const joinedC = await request(app.app).post(`/api/incidents/${token}/join`).send({
+      name: 'C Participant',
+      sessionId: cSession,
+    });
+
+    const aSocket = await connectIncident(token, ownerSession, created.body.state.lastSeq);
+    const bEvents: IncidentEvent[] = [];
+    const bSocket = await connectIncident(token, bSession, joined.body.state.lastSeq, (event) =>
+      bEvents.push(event),
+    );
+    const cEvents: IncidentEvent[] = [];
+    const cSocket = await connectIncident(token, cSession, joinedC.body.state.lastSeq, (event) =>
+      cEvents.push(event),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    const bLast = bEvents.reduce((max, event) => Math.max(max, event.seq), joined.body.state.lastSeq);
+    const cLast = cEvents.reduce((max, event) => Math.max(max, event.seq), joinedC.body.state.lastSeq);
+
+    const bOffline = waitForEvent(
+      aSocket,
+      (event) =>
+        event.type === 'participant_disconnected' && event.payload.participantId === joined.body.participant.id,
+    );
+    bSocket.close();
+    await bOffline;
+    const cOffline = waitForEvent(
+      aSocket,
+      (event) =>
+        event.type === 'participant_disconnected' && event.payload.participantId === joinedC.body.participant.id,
+    );
+    cSocket.close();
+    await cOffline;
+
+    const offlineDm = await request(app.app).post(`/api/incidents/${token}/messages`).send({
+      sessionId: ownerSession,
+      id: 'msg-offline',
+      toParticipantId: joined.body.participant.id,
+      body: 'Read when you are back',
+    });
+    expect(offlineDm.body.message.deliveredAt).toBeNull();
+
+    await request(app.app).post(`/api/incidents/${token}/messages`).send({
+      sessionId: ownerSession,
+      id: 'msg-late-broadcast',
+      toParticipantId: null,
+      body: 'Status update for all',
+    });
+
+    const bReplay: IncidentEvent[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('B reconnect timed out')), 2000);
+      void connectIncident(token, bSession, bLast, (event) => {
+        bReplay.push(event);
+        if (event.type === 'participant_connected') {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+    });
+    const bIds = bReplay.map((event) => chatMessage(event)?.id).filter(Boolean);
+    expect(bIds).toContain('msg-offline');
+    expect(bIds).toContain('msg-late-broadcast');
+
+    const cReplay: IncidentEvent[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('C reconnect timed out')), 2000);
+      void connectIncident(token, cSession, cLast, (event) => {
+        cReplay.push(event);
+        if (event.type === 'participant_connected') {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+    });
+    const cIds = cReplay.map((event) => chatMessage(event)?.id).filter(Boolean);
+    expect(cIds).not.toContain('msg-offline');
+    expect(cIds).toContain('msg-late-broadcast');
+
+    aSocket.close();
   });
 });

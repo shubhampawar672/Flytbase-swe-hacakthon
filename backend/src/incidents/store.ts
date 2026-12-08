@@ -1,12 +1,18 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   INCIDENT_CONFIG,
+  MARKER_TYPES,
+  type ChatMessage,
   type IncidentEvent,
   type IncidentEventActor,
   type IncidentEventType,
   type IncidentInfo,
   type IncidentLocation,
+  type IncidentMarker,
   type IncidentState,
+  type MapPosition,
+  type MarkerKind,
+  type MarkerType,
   type ParticipantRole,
   type ParticipantStatus,
   type ParticipantView,
@@ -69,6 +75,40 @@ export interface LocationResult {
   event: IncidentEvent;
 }
 
+export interface MarkerResult {
+  incidentId: string;
+  marker: IncidentMarker;
+  supersedes: string[];
+  event: IncidentEvent | null;
+  created: boolean;
+}
+
+export interface MessageResult {
+  incidentId: string;
+  message: ChatMessage;
+  event: IncidentEvent | null;
+  created: boolean;
+}
+
+export interface MarkerInput {
+  id: unknown;
+  kind: unknown;
+  markerType?: unknown;
+  label: unknown;
+  position?: unknown;
+  polygon?: unknown;
+  context?: { droneId?: unknown } | null;
+  supersedes?: unknown;
+}
+
+export interface MessageInput {
+  id: unknown;
+  toParticipantId?: unknown;
+  body?: unknown;
+  photoUrl?: unknown;
+  context?: { position?: unknown; droneId?: unknown } | null;
+}
+
 export interface IncidentStoreOptions {
   now?: () => number;
   id?: () => string;
@@ -88,6 +128,74 @@ function numberInRange(value: unknown, min: number, max: number, label: string):
     throw new IncidentValidationError(`${label} must be between ${min} and ${max}`);
   }
   return number;
+}
+
+function clientId(value: unknown): string {
+  const id = typeof value === 'string' ? value.trim() : '';
+  if (!id) throw new IncidentValidationError('id is required');
+  if (id.length > INCIDENT_CONFIG.clientIdMaxLength) {
+    throw new IncidentValidationError(`id must be ${INCIDENT_CONFIG.clientIdMaxLength} characters or fewer`);
+  }
+  return id;
+}
+
+function requiredText(value: unknown, maxLength: number, label: string): string {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!text) throw new IncidentValidationError(`${label} is required`);
+  if (text.length > maxLength) throw new IncidentValidationError(`${label} must be ${maxLength} characters or fewer`);
+  return text;
+}
+
+function optionalText(value: unknown, maxLength: number, label: string): string {
+  if (value === undefined || value === null) return '';
+  if (typeof value !== 'string') throw new IncidentValidationError(`${label} must be text`);
+  const text = value.trim();
+  if (text.length > maxLength) throw new IncidentValidationError(`${label} must be ${maxLength} characters or fewer`);
+  return text;
+}
+
+function parsePosition(value: unknown, label: string): MapPosition {
+  const record = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+  return {
+    lat: numberInRange(record.lat, -90, 90, `${label} latitude`),
+    lng: numberInRange(record.lng, -180, 180, `${label} longitude`),
+  };
+}
+
+function parsePolygon(value: unknown): MapPosition[] {
+  if (!Array.isArray(value)) throw new IncidentValidationError('Area points are required');
+  if (value.length < INCIDENT_CONFIG.areaMinPoints) {
+    throw new IncidentValidationError(`An area needs at least ${INCIDENT_CONFIG.areaMinPoints} points`);
+  }
+  return value.map((point, index) => parsePosition(point, `Area point ${index + 1}`));
+}
+
+function centroid(points: MapPosition[]): MapPosition {
+  const total = points.reduce(
+    (acc, point) => ({ lat: acc.lat + point.lat, lng: acc.lng + point.lng }),
+    { lat: 0, lng: 0 },
+  );
+  return { lat: total.lat / points.length, lng: total.lng / points.length };
+}
+
+function markerKind(value: unknown): MarkerKind {
+  if (value === 'point' || value === 'area') return value;
+  throw new IncidentValidationError('Marker kind must be point or area');
+}
+
+function markerType(value: unknown): MarkerType {
+  if (typeof value === 'string' && (MARKER_TYPES as string[]).includes(value)) return value as MarkerType;
+  throw new IncidentValidationError(`Marker type must be one of: ${MARKER_TYPES.join(', ')}`);
+}
+
+function clone<T>(value: T): T {
+  return structuredClone(value);
+}
+
+function messageVisibleTo(message: ChatMessage, participantId: string | null | undefined): boolean {
+  if (message.toParticipantId === null) return true;
+  if (!participantId) return false;
+  return message.fromParticipantId === participantId || message.toParticipantId === participantId;
 }
 
 function publicIncident(incident: StoredIncident): IncidentInfo {
@@ -117,6 +225,8 @@ export class IncidentStore {
   private readonly incidentsByToken = new Map<string, StoredIncident>();
   private readonly participants = new Map<string, StoredParticipant[]>();
   private readonly events = new Map<string, IncidentEvent[]>();
+  private readonly markers = new Map<string, Map<string, IncidentMarker>>();
+  private readonly messages = new Map<string, ChatMessage[]>();
 
   private readonly now: () => number;
   private readonly newId: () => string;
@@ -159,6 +269,8 @@ export class IncidentStore {
     this.incidentsByToken.set(token, incident);
     this.participants.set(incident.id, [owner]);
     this.events.set(incident.id, []);
+    this.markers.set(incident.id, new Map());
+    this.messages.set(incident.id, []);
 
     const events = [
       this.append(incident, 'incident_started', owner, { name, ownerParticipantId: owner.id }),
@@ -170,7 +282,7 @@ export class IncidentStore {
       created: true,
       incident: publicIncident(incident),
       participant: publicParticipant(owner),
-      state: this.state(incident),
+      state: this.state(incident, owner.id),
       events,
     };
   }
@@ -202,7 +314,7 @@ export class IncidentStore {
         created: false,
         incident: publicIncident(incident),
         participant: publicParticipant(existing),
-        state: this.state(incident),
+        state: this.state(incident, existing.id),
         events,
       };
     }
@@ -229,7 +341,7 @@ export class IncidentStore {
       created: true,
       incident: publicIncident(incident),
       participant: publicParticipant(participant),
-      state: this.state(incident),
+      state: this.state(incident, participant.id),
       events: [event],
     };
   }
@@ -304,14 +416,152 @@ export class IncidentStore {
     return { incidentId: incident.id, location, event };
   }
 
-  stateForToken(token: string): IncidentState | null {
-    const incident = this.findByToken(token);
-    return incident ? this.state(incident) : null;
+  createMarker(token: string, sessionId: string, input: MarkerInput): MarkerResult {
+    const incident = this.requireActiveIncident(token);
+    const participant = this.requireParticipant(incident.id, sessionId);
+    const id = clientId(input.id);
+    const byId = this.markers.get(incident.id) ?? new Map<string, IncidentMarker>();
+    this.markers.set(incident.id, byId);
+
+    const existing = byId.get(id);
+    if (existing) {
+      return {
+        incidentId: incident.id,
+        marker: clone(existing),
+        supersedes: existing.supersedesId ? [existing.supersedesId] : [],
+        event: null,
+        created: false,
+      };
+    }
+
+    const kind = markerKind(input.kind);
+    const type = kind === 'point' ? markerType(input.markerType) : null;
+    const label = requiredText(input.label, INCIDENT_CONFIG.markerLabelMaxLength, 'Label');
+    const droneId = optionalText(input.context?.droneId, 80, 'Drone') || null;
+
+    let position: MapPosition | null = null;
+    let polygon: MapPosition[] | null = null;
+    if (kind === 'point') {
+      position = parsePosition(input.position, 'Marker');
+    } else {
+      polygon = parsePolygon(input.polygon);
+    }
+
+    const supersedes: string[] = [];
+    let version = 1;
+    const supersedesValue = typeof input.supersedes === 'string' ? input.supersedes.trim() : '';
+    if (supersedesValue) {
+      const previous = byId.get(supersedesValue);
+      if (!previous) throw new IncidentValidationError('Area to replace was not found');
+      if (previous.kind !== 'area') throw new IncidentValidationError('Only areas can be replaced');
+      if (previous.createdBy !== participant.id) {
+        throw new IncidentForbiddenError('only the author can replace this area');
+      }
+      if (previous.status !== 'current') throw new IncidentValidationError('Area is no longer current');
+      previous.status = 'superseded';
+      supersedes.push(previous.id);
+      version = previous.version + 1;
+    }
+
+    const createdAt = this.now();
+    const marker: IncidentMarker = {
+      id,
+      incidentId: incident.id,
+      kind,
+      markerType: type,
+      label,
+      position,
+      polygon,
+      context: { position: position ?? (polygon ? centroid(polygon) : null), droneId },
+      status: 'current',
+      version,
+      ...(supersedes[0] ? { supersedesId: supersedes[0] } : {}),
+      createdBy: participant.id,
+      createdByName: participant.name,
+      createdAt,
+    };
+
+    byId.set(id, marker);
+    participant.lastSeenAt = createdAt;
+    const event = this.append(incident, 'marker_upserted', participant, {
+      marker: clone(marker),
+      supersedes,
+    });
+    return { incidentId: incident.id, marker: clone(marker), supersedes, event, created: true };
   }
 
-  stateForIncident(incidentId: string): IncidentState | null {
+  createMessage(token: string, sessionId: string, input: MessageInput): MessageResult {
+    const incident = this.requireActiveIncident(token);
+    const participant = this.requireParticipant(incident.id, sessionId);
+    const id = clientId(input.id);
+    const list = this.messages.get(incident.id) ?? [];
+    this.messages.set(incident.id, list);
+
+    const existing = list.find((message) => message.id === id);
+    if (existing) {
+      return { incidentId: incident.id, message: clone(existing), event: null, created: false };
+    }
+
+    const body = optionalText(input.body, INCIDENT_CONFIG.messageBodyMaxLength, 'Message');
+    const photoUrl = optionalText(input.photoUrl, INCIDENT_CONFIG.photoUrlMaxLength, 'Photo URL');
+    if (!body && !photoUrl) throw new IncidentValidationError('Message text or photo URL is required');
+
+    let toParticipantId: string | null = null;
+    let toName: string | undefined;
+    const recipientValue = typeof input.toParticipantId === 'string' ? input.toParticipantId.trim() : '';
+    if (recipientValue) {
+      const target = this.participants.get(incident.id)?.find((p) => p.id === recipientValue && p.status !== 'left');
+      if (!target) throw new IncidentValidationError('Recipient is not part of this incident');
+      toParticipantId = target.id;
+      toName = target.name;
+    }
+
+    const droneId = optionalText(input.context?.droneId, 80, 'Drone') || null;
+    const position = input.context?.position ? parsePosition(input.context.position, 'Context') : null;
+    const sentAt = this.now();
+    const deliveredAt = this.deliveredAt(incident.id, participant.id, toParticipantId, sentAt);
+    const message: ChatMessage = {
+      id,
+      incidentId: incident.id,
+      fromParticipantId: participant.id,
+      fromName: participant.name,
+      toParticipantId,
+      ...(toName ? { toName } : {}),
+      body,
+      ...(photoUrl ? { photoUrl } : {}),
+      context: { position, droneId },
+      sentAt,
+      deliveredAt,
+    };
+
+    list.push(message);
+    participant.lastSeenAt = sentAt;
+    const event = this.append(incident, 'chat_message', participant, { message: clone(message) });
+    return { incidentId: incident.id, message: clone(message), event, created: true };
+  }
+
+  participantIdForToken(token: string, sessionId: string): string | null {
+    const incident = this.findByToken(token);
+    if (!incident) return null;
+    const participant = this.findParticipant(incident.id, sessionId);
+    return participant && participant.status !== 'left' ? participant.id : null;
+  }
+
+  canSeeEvent(event: IncidentEvent, participantId: string | null | undefined): boolean {
+    if (event.type !== 'chat_message') return true;
+    const message = event.payload.message as ChatMessage | undefined;
+    if (!message || typeof message !== 'object') return true;
+    return messageVisibleTo(message, participantId);
+  }
+
+  stateForToken(token: string, participantId?: string | null): IncidentState | null {
+    const incident = this.findByToken(token);
+    return incident ? this.state(incident, participantId ?? null) : null;
+  }
+
+  stateForIncident(incidentId: string, participantId?: string | null): IncidentState | null {
     const incident = this.incidents.get(incidentId);
-    return incident ? this.state(incident) : null;
+    return incident ? this.state(incident, participantId ?? null) : null;
   }
 
   eventsForToken(token: string): IncidentEvent[] | null {
@@ -323,19 +573,49 @@ export class IncidentStore {
     return [...(this.events.get(incidentId) ?? [])];
   }
 
-  private state(incident: StoredIncident): IncidentState {
+  private state(incident: StoredIncident, viewerParticipantId: string | null = null): IncidentState {
     const participants = [...(this.participants.get(incident.id) ?? [])].sort((a, b) => {
       if (a.role !== b.role) return a.role === 'owner' ? -1 : 1;
       return a.joinedAt - b.joinedAt;
     });
     const events = this.events.get(incident.id) ?? [];
+    const markers = [...(this.markers.get(incident.id)?.values() ?? [])].map((marker) => clone(marker));
+    const messages = (this.messages.get(incident.id) ?? [])
+      .filter((message) => messageVisibleTo(message, viewerParticipantId))
+      .map((message) => clone(message));
     return {
       incident: publicIncident(incident),
       participants: participants.map(publicParticipant),
       location: incident.location ? { ...incident.location } : null,
+      markers,
+      messages,
       lastSeq: events.length > 0 ? events[events.length - 1].seq : 0,
       serverTime: this.now(),
     };
+  }
+
+  private requireParticipant(incidentId: string, sessionId: string): StoredParticipant {
+    const participant = this.findParticipant(incidentId, sessionId);
+    if (!participant || participant.status === 'left') throw new IncidentForbiddenError('join required');
+    return participant;
+  }
+
+  private deliveredAt(
+    incidentId: string,
+    fromParticipantId: string,
+    toParticipantId: string | null,
+    at: number,
+  ): number | null {
+    const participants = this.participants.get(incidentId) ?? [];
+    if (toParticipantId) {
+      const target = participants.find((participant) => participant.id === toParticipantId);
+      return target?.status === 'connected' ? at : null;
+    }
+    return participants.some(
+      (participant) => participant.id !== fromParticipantId && participant.status === 'connected',
+    )
+      ? at
+      : null;
   }
 
   private append(

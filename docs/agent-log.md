@@ -151,3 +151,63 @@ Files changed:
 - `frontend/src/pages/CockpitPage.tsx`: wire health/socket sync and new component props.
 - `frontend/src/testids.ts`: drone/freshness test ids.
 - `frontend/src/styles.css`: freshness/drone panel responsive styles.
+
+## Slice 4 - Markers, areas, pointing and notes (agent)
+
+Built Slice 4 only (FR-4.1–4.4); no end-incident, review timeline, or bug flags.
+
+Decisions:
+- Notes are chat messages with an optional `photoUrl` and `context{position,droneId}`, not a separate note entity. Recipient `null` = everyone.
+- Reused `marker_upserted` `{marker, supersedes}` and `chat_message` `{message}` events; `marker_deleted` is unused.
+- Direct messages are enforced server-side. Sockets join `incident:{id}` and
+  `incident:{id}:participant:{participantId}`; direct messages emit only to sender +
+  recipient rooms, replay is filtered by `canSeeEvent`, and snapshots are filtered by
+  the viewer's participant id.
+- All markers/messages carry client-generated ids. The store returns the existing
+  object on retry; the reducer upserts by id behind the existing `seq` guard.
+- Replacing an area is author-only: the old marker stays with `status:'superseded'`,
+  the new one gets a new id, `version + 1`, and `supersedesId`; the event carries
+  `supersedes`.
+- `deliveredAt` is set at send time only when an intended recipient is currently
+  connected; otherwise the UI shows "Sent".
+
+Verification:
+- `npm run typecheck` passed for protocol, backend, simulator and frontend.
+- `npm test` passed: backend 18 tests, simulator 13, frontend 21, protocol 5.
+- API smoke against `npm run dev` (video down because Docker was not running):
+  created an incident, joined Bob and Carol, posted a point marker, an area and a
+  replacement area, posted a direct message to Bob twice with the same id. Result:
+  point `current`; replacement `current` and old area `superseded` (still visible to
+  Carol); Bob snapshot had 3 markers and 1 message; Carol had 3 markers and 0 messages;
+  retry returned the same message id (delivery reported `sent` while Bob had only
+  joined over REST).
+- Vite transformed `/src/main.tsx` and the new `IncidentPage`, `IncidentMap`,
+  `MarkersPanel`, `ChatPanel` modules with HTTP 200.
+- Not run here: three-tab browser pass (marker once, area replace, broadcast DM check
+  in F12, Bob offline/online catch-up, double-click Send) because Docker/browser
+  automation is unavailable in this environment. Testids for that pass are in place.
+
+Files changed:
+- `protocol/src/index.ts`: marker/chat types, state `markers`/`messages`, request/response
+  DTOs, marker/chat limits.
+- `backend/src/incidents/store.ts`: marker/message maps, idempotency, supersede rules,
+  audience filtering, viewer-filtered state, delivery state.
+- `backend/src/incidents/router.ts`: `POST /:token/markers`, `POST /:token/messages`,
+  session-filtered `GET /:token`.
+- `backend/src/incidents/socket.ts`: participant rooms, targeted direct emit, filtered
+  replay and snapshots.
+- `backend/tests/incidents.test.ts`: marker idempotency, author-only area replace,
+  direct-message privacy, filtered snapshot, offline delivery, reconnect replay.
+- `frontend/src/testids.ts`: marker/area/message ids and Slice 4 testids.
+- `frontend/src/api/incidents.ts`: `getIncident(token, sessionId?)`, marker/message POSTs.
+- `frontend/src/incidents/state.ts`: marker/message guards, upsert helpers, REST merges,
+  reducer cases.
+- `frontend/src/incidents/state.test.ts`: duplicate delivery, supersede, chat dedupe.
+- `frontend/src/components/IncidentMap.tsx`: marker/area entities and overlays, map tools,
+  area draft preview, pan requests.
+- `frontend/src/components/MarkersPanel.tsx`: marker/area forms, area finish/replace,
+  list with author/time/center.
+- `frontend/src/components/ChatPanel.tsx`: recipient, note, photo URL, map/drone attach,
+  sent/delivered state, center-on-context.
+- `frontend/src/pages/IncidentPage.tsx`: tool/pan state, optimistic REST merges, panel wiring.
+- `frontend/src/styles.css`: marker overlays, lists, chat, map tools, 375px rules.

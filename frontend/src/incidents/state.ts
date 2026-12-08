@@ -1,6 +1,8 @@
 import type {
+  ChatMessage,
   IncidentEvent,
   IncidentLocation,
+  IncidentMarker,
   IncidentState,
   ParticipantStatus,
   ParticipantView,
@@ -54,6 +56,68 @@ function withStatus(state: IncidentState, event: IncidentEvent, status: Particip
   );
 }
 
+function isMarker(value: unknown): value is IncidentMarker {
+  if (!value || typeof value !== 'object') return false;
+  const marker = value as Record<string, unknown>;
+  return (
+    typeof marker.id === 'string' &&
+    typeof marker.incidentId === 'string' &&
+    (marker.kind === 'point' || marker.kind === 'area') &&
+    typeof marker.label === 'string' &&
+    (marker.status === 'current' || marker.status === 'superseded')
+  );
+}
+
+function isMessage(value: unknown): value is ChatMessage {
+  if (!value || typeof value !== 'object') return false;
+  const message = value as Record<string, unknown>;
+  return (
+    typeof message.id === 'string' &&
+    typeof message.incidentId === 'string' &&
+    typeof message.fromParticipantId === 'string' &&
+    typeof message.sentAt === 'number'
+  );
+}
+
+/** Upsert a marker by id and mark any superseded versions. Never duplicates on replay. */
+export function upsertMarkers(
+  markers: IncidentMarker[],
+  incoming: IncidentMarker,
+  supersedes: string[] = [],
+): IncidentMarker[] {
+  const replaced = new Set(supersedes);
+  const next = markers.map((marker) =>
+    replaced.has(marker.id) ? { ...marker, status: 'superseded' as const } : marker,
+  );
+  const index = next.findIndex((marker) => marker.id === incoming.id);
+  if (index >= 0) next[index] = incoming;
+  else next.push(incoming);
+  return next;
+}
+
+/** Upsert a message by id. Never duplicates on replay or retry. */
+export function upsertMessages(messages: ChatMessage[], incoming: ChatMessage): ChatMessage[] {
+  const index = messages.findIndex((message) => message.id === incoming.id);
+  if (index < 0) return [...messages, incoming];
+  const next = [...messages];
+  next[index] = incoming;
+  return next;
+}
+
+/** Merge a REST marker response into local state before the socket echo arrives. */
+export function applyMarkerResult(
+  state: IncidentState,
+  marker: IncidentMarker,
+  supersedes: string[],
+): IncidentState {
+  return { ...state, markers: upsertMarkers(state.markers, marker, supersedes) };
+}
+
+/** Merge a REST message response into local state before the socket echo arrives. */
+export function applyMessageResult(state: IncidentState, message: ChatMessage): IncidentState {
+  return { ...state, messages: upsertMessages(state.messages, message) };
+}
+
 /**
  * Apply one append-only incident event to a snapshot.
  * The sequence guard makes replay, live delivery and duplicate delivery idempotent.
@@ -64,6 +128,8 @@ export function applyIncidentEvent(state: IncidentState, event: IncidentEvent): 
 
   let participants = state.participants;
   let location = state.location;
+  let markers = state.markers;
+  let messages = state.messages;
 
   switch (event.type) {
     case 'participant_joined': {
@@ -100,6 +166,23 @@ export function applyIncidentEvent(state: IncidentState, event: IncidentEvent): 
     case 'incident_location_updated':
       if (isLocation(event.payload.location)) location = event.payload.location;
       break;
+    case 'marker_upserted': {
+      if (isMarker(event.payload.marker)) {
+        const supersedes = Array.isArray(event.payload.supersedes)
+          ? event.payload.supersedes.filter((id): id is string => typeof id === 'string')
+          : [];
+        markers = upsertMarkers(markers, event.payload.marker, supersedes);
+      }
+      break;
+    }
+    case 'marker_deleted': {
+      const id = stringValue(event.payload.markerId);
+      if (id) markers = markers.map((marker) => (marker.id === id ? { ...marker, status: 'superseded' as const } : marker));
+      break;
+    }
+    case 'chat_message':
+      if (isMessage(event.payload.message)) messages = upsertMessages(messages, event.payload.message);
+      break;
     default:
       break;
   }
@@ -108,6 +191,8 @@ export function applyIncidentEvent(state: IncidentState, event: IncidentEvent): 
     ...state,
     participants,
     location,
+    markers,
+    messages,
     lastSeq: event.seq,
     serverTime: Math.max(state.serverTime, event.timestamp),
   };

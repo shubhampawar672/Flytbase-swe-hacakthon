@@ -44,6 +44,31 @@ export const TESTIDS = {
   droneList: 'drone-list',
   droneMap: 'drone-map',
   droneDetail: 'drone-detail',
+  markersPanel: 'markers-panel',
+  markerTypeSelect: 'marker-type-select',
+  markerLabelInput: 'marker-label-input',
+  markerPlaceButton: 'marker-place-button',
+  markerCancelButton: 'marker-cancel-button',
+  pinPlaceButton: 'map-pin-button',
+  markerList: 'marker-list',
+  areaDrawButton: 'area-draw-button',
+  areaFinishButton: 'area-finish-button',
+  areaCancelButton: 'area-cancel-button',
+  areaLabelInput: 'area-label-input',
+  areaReplaceButton: 'area-replace-button',
+  areaDraftCount: 'area-draft-count',
+  mapToolHint: 'map-tool-hint',
+  chatPanel: 'chat-panel',
+  chatRecipient: 'chat-recipient',
+  chatBodyInput: 'chat-body-input',
+  chatPhotoInput: 'chat-photo-input',
+  chatAttachSelect: 'chat-attach-select',
+  chatDroneSelect: 'chat-drone-select',
+  chatContextButton: 'chat-context-button',
+  chatContextPosition: 'chat-context-position',
+  chatSendButton: 'chat-send',
+  chatMessageList: 'chat-message-list',
+  chatEmpty: 'chat-empty',
 } as const;
 
 export const deviceRowTestId = (id: string) => `device-row-${id}`;
@@ -51,3 +76,6 @@ export const droneTestId = (id: string) => `drone-${id}`;
 export const participantRowTestId = (id: string) => `participant-row-${id}`;
 export const freshnessItemTestId = (deviceId: string, item: 'position' | 'telemetry' | 'video') =>
   `freshness-${deviceId}-${item}`;
+export const markerTestId = (id: string) => `marker-${id}`;
+export const areaTestId = (id: string) => `area-${id}`;
+export const messageTestId = (id: string) => `msg-${id}`;

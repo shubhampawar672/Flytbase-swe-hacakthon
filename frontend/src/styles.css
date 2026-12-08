@@ -281,3 +281,110 @@ h2 { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacin
   .video-header { align-items: flex-start; flex-direction: column; gap: 6px; }
   .video-header-right { justify-content: flex-start; }
 }
+
+/* Slice 4: markers, areas, notes */
+.incident-field select,
+.incident-field textarea {
+  width: 100%;
+  min-height: 46px;
+  border: 1px solid var(--outline-secondary);
+  border-radius: 8px;
+  background: var(--bg-default);
+  color: var(--text-1);
+  padding: 10px 12px;
+  font: inherit;
+}
+.incident-field textarea { min-height: 64px; resize: vertical; }
+.incident-field select:focus,
+.incident-field textarea:focus { outline: 2px solid var(--primary-100); outline-offset: 1px; }
+
+.incident-marker-overlay {
+  position: absolute;
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 210px;
+  min-height: 34px;
+  padding: 4px 8px;
+  border: 1px solid var(--outline-secondary);
+  border-radius: 8px;
+  background: rgba(20, 20, 22, 0.86);
+  color: var(--text-1);
+  text-align: left;
+  transform: translate(-50%, -100%);
+  white-space: nowrap;
+}
+.incident-marker-overlay:hover { background: var(--bg-level-3); }
+.incident-area-overlay { transform: translate(-50%, -50%); }
+.incident-marker-dot {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: var(--primary-100);
+  color: #101014;
+  font-size: 11px;
+  font-weight: 700;
+}
+.incident-marker-text { display: flex; flex-direction: column; min-width: 0; }
+.incident-marker-label { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.incident-marker-meta { font-size: 10px; color: var(--text-2); }
+
+.map-tool-active {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px;
+  border: 1px dashed var(--outline-secondary);
+  border-radius: 8px;
+}
+.map-tool-active p { margin: 0; }
+.map-tool-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.map-tool-actions .btn { min-height: 44px; }
+.map-tool-divider { height: 1px; margin: 14px 0; background: var(--outline-primary); }
+
+.marker-list { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.marker-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-level-2);
+}
+.marker-row-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.marker-row-label { display: flex; flex-direction: column; gap: 1px; font-weight: 600; overflow-wrap: anywhere; }
+.marker-row-kind { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--primary-50); }
+.marker-row-meta { font-size: 11px; }
+.marker-row-actions { display: flex; flex: 0 0 auto; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.marker-row-actions .btn { min-height: 44px; }
+
+.chat-list { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-direction: column; gap: 8px; max-height: 340px; overflow: auto; }
+.chat-message { display: flex; flex-direction: column; gap: 4px; padding: 10px; border-left: 3px solid transparent; border-radius: 8px; background: var(--bg-level-2); }
+.chat-message-mine { border-left-color: var(--primary-50); }
+.chat-message-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 11px; }
+.chat-message-from { font-weight: 700; }
+.chat-scope { padding: 1px 7px; border-radius: 999px; background: var(--surface-default); color: var(--text-2); font-size: 10px; }
+.chat-scope-direct { background: var(--primary-container); color: var(--primary-50); }
+.chat-message-time { margin-left: auto; font-variant-numeric: tabular-nums; }
+.chat-message-body { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.chat-photo { font-size: 12px; font-weight: 600; }
+.chat-context { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.chat-context .btn { min-height: 40px; }
+.chat-delivery { font-size: 10px; text-transform: lowercase; }
+.chat-compose { display: flex; flex-direction: column; gap: 10px; padding-top: 12px; border-top: 1px solid var(--outline-primary); }
+
+@media (max-width: 420px) {
+  .marker-row { align-items: flex-start; flex-direction: column; }
+  .marker-row-actions { width: 100%; justify-content: flex-start; }
+  .incident-marker-overlay { max-width: 170px; }
+  .chat-message-time { margin-left: 0; }
+}
+
