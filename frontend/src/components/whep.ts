@@ -49,7 +49,12 @@ async function openSession(url: string, video: HTMLVideoElement, onPlaying: () =
  * forever, until the returned cleanup runs. That is what makes video faults
  * injected from the dashboard recover on their own.
  */
-export function playWhep(url: string, video: HTMLVideoElement, onState: (s: WhepState) => void): () => void {
+export function playWhep(
+  url: string,
+  video: HTMLVideoElement,
+  onState: (s: WhepState) => void,
+  onEvidence?: () => void,
+): () => void {
   let pc: RTCPeerConnection | null = null;
   let cancelled = false;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -82,6 +87,7 @@ export function playWhep(url: string, video: HTMLVideoElement, onState: (s: Whep
       if (video.currentTime !== lastTime) {
         lastTime = video.currentTime;
         lastProgress = Date.now();
+        onEvidence?.();
       } else if (Date.now() - lastProgress > STALL_MS) {
         scheduleRetry();
       }
@@ -95,6 +101,7 @@ export function playWhep(url: string, video: HTMLVideoElement, onState: (s: Whep
     try {
       const next = await openSession(url, video, () => {
         onState('playing');
+        onEvidence?.();
         watchStall();
       });
       if (cancelled) {

@@ -114,3 +114,40 @@ Files changed:
 - `frontend/src/pages/IncidentPage.tsx`: status/elapsed header, event application, map, seq tracking.
 - `frontend/src/testids.ts`: Slice 2 testids.
 - `frontend/src/styles.css`: status row, incident map/pin/meta, 375px responsive rules.
+
+## Slice 3 - Drone panel with freshness (agent)
+
+Built the Slice 3 drone/freshness UI inside the incident page.
+
+- Added shared freshness config/evaluator in `protocol/src/freshness.ts` (`FRESHNESS` thresholds, `FreshnessState`, `evaluateFreshness`, age formatting) and re-exported from protocol.
+- Extended telemetry store to track per-drone/per-item last-update timestamps (`position` on `global_position`, `telemetry` on `battery/attitude/flight_status` only), plus socket/simulator disconnect signals. Heartbeats/alerts/other drones do not refresh item freshness.
+- Added `useSocketStatusSync`, `useSimulatorHealth` (`/api/health` poll), and `useFreshnessNow` (1s tick from shared config) to drive badges/age.
+- Added `DroneMapPanel` + `DronePanel` (drone list/select, state/position/telemetry/video/warnings, per-item freshness badges with `data-testid="freshness-<id>-<item>"` and `data-freshness`, visible age text). Telemetry renders generically from arrived payload fields.
+- Video freshness is evidence-based: WHEP playing/currentTime progress marks video evidence; missing/disabled/no evidence is unavailable, stalled/reconnecting leaves live.
+- Kept cockpit page working with the updated telemetry/video components.
+
+Verification:
+- `npm run typecheck` passed.
+- `npm test` passed (backend 15, simulator 13, frontend 18, protocol 5).
+- Not run here: live control-panel fault injection against running stack (`docker compose watch` / dev stack required).
+
+Files changed:
+- `protocol/src/freshness.ts`: shared freshness thresholds/types/evaluator.
+- `protocol/src/index.ts`: export freshness module.
+- `protocol/src/freshness.test.ts`: evaluator unit tests.
+- `frontend/src/store/telemetry.store.ts`: per-drone/item freshness timestamps + connection flags.
+- `frontend/src/store/telemetry.store.test.ts`: freshness timestamp tests.
+- `frontend/src/hooks/useFreshnessNow.ts`: 1s freshness tick hook.
+- `frontend/src/hooks/useSocketStatusSync.ts`: socket status -> store sync.
+- `frontend/src/hooks/useSimulatorHealth.ts`: simulator health polling.
+- `frontend/src/components/FreshnessBadge.tsx`: badge + age/testids.
+- `frontend/src/components/TelemetryPanel.tsx`: generic telemetry rendering + position/telemetry freshness.
+- `frontend/src/components/VideoTile.tsx`: evidence-based video freshness.
+- `frontend/src/components/whep.ts`: playback evidence callback.
+- `frontend/src/components/DronePanel.tsx`: drone list/detail panel.
+- `frontend/src/components/DroneMapPanel.tsx`: incident drone map + subscriptions/health wiring.
+- `frontend/src/components/DeviceList.tsx`: drone testid on cockpit list.
+- `frontend/src/pages/IncidentPage.tsx`: mount drone map/panel in incident view.
+- `frontend/src/pages/CockpitPage.tsx`: wire health/socket sync and new component props.
+- `frontend/src/testids.ts`: drone/freshness test ids.
+- `frontend/src/styles.css`: freshness/drone panel responsive styles.

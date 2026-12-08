@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+﻿import { beforeEach, describe, expect, it } from 'vitest';
 import { useTelemetryStore } from './telemetry.store';
 
 const gp = (lat: number, lon: number) => ({
@@ -57,5 +57,20 @@ describe('telemetry store', () => {
     expect(alerts[0].deviceId).toBe('drone-1');
     useTelemetryStore.getState().dismissAlert(alerts[0].id);
     expect(useTelemetryStore.getState().alerts).toHaveLength(19);
+  });
+
+  it('tracks last update per drone and per item only for own data', () => {
+    const s = useTelemetryStore.getState();
+    s.applyPayload('drone-1', 'global_position', gp(1, 2));
+    s.applyPayload('drone-1', 'battery', { percent: 50 });
+    s.applyPayload('drone-2', 'battery', { percent: 90 });
+    const st = useTelemetryStore.getState();
+    expect(st.lastUpdate['drone-1']?.position).toEqual(expect.any(Number));
+    expect(st.lastUpdate['drone-1']?.telemetry).toEqual(expect.any(Number));
+    expect(st.lastUpdate['drone-2']?.telemetry).toEqual(expect.any(Number));
+    expect(st.lastUpdate['drone-2']?.position).toBeUndefined();
+    const before = st.lastUpdate['drone-1']?.telemetry;
+    s.applyPayload('drone-1', 'heartbeat', { connected: true, system_time: 1, device_heartbeat_timestamp: 1 });
+    expect(useTelemetryStore.getState().lastUpdate['drone-1']?.telemetry).toBe(before);
   });
 });

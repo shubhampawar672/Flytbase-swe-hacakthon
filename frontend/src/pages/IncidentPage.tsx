@@ -4,6 +4,8 @@ import type { IncidentState, ParticipantView } from '@cockpit/protocol';
 import { INCIDENT_CONFIG } from '@cockpit/protocol';
 import { ApiError } from '../api/client';
 import { getIncident, joinIncident, leaveIncident, setIncidentLocation } from '../api/incidents';
+import { DroneMapPanel } from '../components/DroneMapPanel';
+import { DronePanel } from '../components/DronePanel';
 import { IncidentMap } from '../components/IncidentMap';
 import { ParticipantList } from '../components/ParticipantList';
 import { config } from '../config';
@@ -362,6 +364,9 @@ export function IncidentPage() {
           onPlace={placePin}
         />
       </section>
+
+      <DroneMapPanel />
+      <DronePanel />
 
       <section className="incident-card" aria-labelledby="participants-heading">
         <div className="incident-card-head">

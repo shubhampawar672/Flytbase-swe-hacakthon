@@ -4,6 +4,8 @@ import type { DeviceInfo } from '@cockpit/protocol';
 import { apiFetch } from '../api/client';
 import { config } from '../config';
 import { useDeviceSubscriptions } from '../hooks/useDeviceSubscriptions';
+import { useSimulatorHealth } from '../hooks/useSimulatorHealth';
+import { useSocketStatusSync } from '../hooks/useSocketStatusSync';
 import { socketClient } from '../socket/socket-client';
 import { useTelemetryStore } from '../store/telemetry.store';
 import { AlertToasts } from '../components/AlertToasts';
@@ -16,7 +18,10 @@ const CesiumMap = lazy(() => import('../components/CesiumMap').then((m) => ({ de
 
 export function CockpitPage() {
   const devices = useTelemetryStore((s) => s.devices);
+  const selected = useTelemetryStore((s) => s.selectedDeviceId);
   const setDevices = useTelemetryStore((s) => s.setDevices);
+  const selectedDevice = devices.find((d) => d.id === selected);
+  const droneId = selectedDevice?.type === 'drone' ? selectedDevice.id : selectedDevice?.droneId ?? '';
 
   useEffect(() => {
     socketClient.connect(config.apiUrl, config.orgId);
@@ -35,6 +40,8 @@ export function CockpitPage() {
   }, [setDevices]);
 
   useDeviceSubscriptions(devices, config.orgId);
+  useSocketStatusSync();
+  useSimulatorHealth();
 
   return (
     <div className="cockpit">
@@ -43,19 +50,19 @@ export function CockpitPage() {
         <div className="top-right">
           <SocketBadge />
           <a className="dashboard-link" href={`${config.apiUrl}/dashboard`} target="_blank" rel="noreferrer">
-            Control panel →
+            Control panel
           </a>
         </div>
       </header>
       <aside className="cockpit-left">
         <DeviceList />
-        <TelemetryPanel />
+        <TelemetryPanel deviceId={droneId} />
       </aside>
       <main className="cockpit-map">
-        <Suspense fallback={<div className="map-loading">Loading map…</div>}>
+        <Suspense fallback={<div className="map-loading">Loading map...</div>}>
           <CesiumMap />
         </Suspense>
-        <VideoTile />
+        {droneId ? <VideoTile deviceId={droneId} deviceName={selectedDevice?.name} /> : null}
       </main>
       <AlertToasts />
     </div>

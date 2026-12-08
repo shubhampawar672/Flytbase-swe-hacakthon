@@ -1,6 +1,6 @@
 import type { DeviceInfo } from '@cockpit/protocol';
 import { useTelemetryStore } from '../store/telemetry.store';
-import { deviceRowTestId } from '../testids';
+import { deviceRowTestId, droneTestId } from '../testids';
 
 /** One row per drone, with its dock folded in: this is what an operator thinks of as "a site". */
 export function DeviceList() {
@@ -25,7 +25,8 @@ export function DeviceList() {
           return (
             <li
               key={drone.id}
-              data-testid={deviceRowTestId(drone.id)}
+              data-testid={droneTestId(drone.id)}
+              data-device-row={deviceRowTestId(drone.id)}
               className={`device-row ${selected === drone.id ? 'selected' : ''}`}
               onClick={() => {
                 select(drone.id);

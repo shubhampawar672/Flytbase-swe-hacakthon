@@ -40,7 +40,14 @@ export const TESTIDS = {
   incidentPin: 'incident-pin',
   incidentPinPosition: 'incident-pin-position',
   incidentPinUpdated: 'incident-pin-updated',
+  dronePanel: 'drone-panel',
+  droneList: 'drone-list',
+  droneMap: 'drone-map',
+  droneDetail: 'drone-detail',
 } as const;
 
 export const deviceRowTestId = (id: string) => `device-row-${id}`;
+export const droneTestId = (id: string) => `drone-${id}`;
 export const participantRowTestId = (id: string) => `participant-row-${id}`;
+export const freshnessItemTestId = (deviceId: string, item: 'position' | 'telemetry' | 'video') =>
+  `freshness-${deviceId}-${item}`;
