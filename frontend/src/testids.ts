@@ -17,6 +17,24 @@ export const TESTIDS = {
   videoPlayer: 'video-player',
   videoState: 'video-state',
   alertToast: 'alert-toast',
+  incidentStartForm: 'incident-start-form',
+  incidentNameInput: 'incident-name-input',
+  ownerNameInput: 'owner-name-input',
+  startIncidentButton: 'start-incident-button',
+  incidentJoinForm: 'incident-join-form',
+  joinNameInput: 'join-name-input',
+  joinButton: 'join-button',
+  incidentTitle: 'incident-title',
+  shareLink: 'incident-share-link',
+  copyLinkButton: 'incident-copy-link',
+  participantList: 'participant-list',
+  participantEmpty: 'participant-list-empty',
+  leaveIncidentButton: 'leave-incident-button',
+  incidentNotFound: 'incident-not-found',
+  incidentLoading: 'incident-loading',
+  incidentConnection: 'incident-connection',
+  incidentView: 'incident-view',
 } as const;
 
 export const deviceRowTestId = (id: string) => `device-row-${id}`;
+export const participantRowTestId = (id: string) => `participant-row-${id}`;

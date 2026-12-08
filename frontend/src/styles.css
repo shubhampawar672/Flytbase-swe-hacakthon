@@ -157,3 +157,71 @@ h2 { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacin
 }
 .video-state-reconnecting { color: var(--caution-30); }
 .video-state-live { color: var(--success-50); }
+
+/* Incident (Slice 1) */
+.incident-shell {
+  min-height: 100%;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 18px 14px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow: auto;
+}
+.incident-hero { padding: 6px 2px; }
+.incident-hero h1, .incident-top h1 { margin: 2px 0 4px; font-size: 26px; line-height: 1.15; }
+.incident-eyebrow { margin: 0; color: var(--primary-50); font-size: 11px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; }
+.incident-card { background: var(--bg-level-1); border: 1px solid var(--outline-primary); border-radius: 10px; padding: 14px; }
+.incident-message-card { margin-top: 12px; }
+.incident-message-card h1 { margin-top: 0; }
+.incident-form { display: flex; flex-direction: column; gap: 12px; }
+.incident-field { display: flex; flex-direction: column; gap: 6px; }
+.incident-field label { color: var(--text-2); font-size: 12px; font-weight: 600; }
+.incident-field input, .incident-share-input {
+  width: 100%;
+  min-height: 46px;
+  border: 1px solid var(--outline-secondary);
+  border-radius: 8px;
+  background: var(--bg-default);
+  color: var(--text-1);
+  padding: 10px 12px;
+  font: inherit;
+}
+.incident-field input:focus, .incident-share-input:focus { outline: 2px solid var(--primary-100); outline-offset: 1px; }
+.incident-primary { min-height: 46px; width: 100%; }
+.incident-link-button { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+.incident-error { color: var(--error-50); margin: 0; }
+.incident-footer-link { text-align: center; margin: 4px 0; font-size: 12px; }
+.incident-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 6px 2px; }
+.incident-top > div { min-width: 0; }
+.incident-connection { flex: 0 0 auto; margin-top: 3px; }
+.connection-connected, .status-connected { background: var(--success-container); color: var(--success-50); }
+.connection-connecting, .connection-reconnecting, .status-joined { background: var(--caution-container); color: var(--caution-30); }
+.connection-disconnected, .status-disconnected { background: var(--error-container); color: var(--error-50); }
+.status-left { background: var(--surface-default); color: var(--text-3); }
+.incident-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.incident-card-head h2 { margin: 0; }
+.incident-copied { color: var(--success-50); font-size: 12px; font-weight: 600; }
+.incident-share-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.incident-share-input { flex: 1 1 220px; min-width: 0; font-size: 12px; }
+.incident-share-row .btn { min-height: 44px; flex: 0 0 auto; }
+.incident-hint { margin: 8px 0 0; font-size: 12px; }
+.participant-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.participant-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 50px; padding: 8px 10px; border-radius: 8px; background: var(--bg-level-2); }
+.participant-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.participant-name { font-weight: 600; overflow-wrap: anywhere; }
+.participant-you { color: var(--text-2); font-weight: 400; }
+.participant-role { color: var(--text-2); font-size: 11px; }
+.participant-status { flex: 0 0 auto; text-transform: lowercase; }
+.incident-actions { display: flex; justify-content: flex-end; margin-top: auto; padding-top: 4px; }
+.incident-actions .btn { min-height: 44px; }
+.incident-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+@media (max-width: 420px) {
+  .incident-shell { padding: 14px 10px 24px; }
+  .incident-top { flex-direction: column; }
+  .incident-hero h1, .incident-top h1 { font-size: 23px; }
+  .participant-row { align-items: flex-start; }
+}
